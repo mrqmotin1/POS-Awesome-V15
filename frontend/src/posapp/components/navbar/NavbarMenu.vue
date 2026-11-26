@@ -280,7 +280,7 @@
 		</v-card>
 	</v-dialog>
 
-	<QzTrayDialog v-model="showQzTrayDialog" />
+	<QzTrayDialog v-model="showQzTrayDialog" offline-only />
 
 	<!-- Notification Snackbars -->
 	<v-snackbar
@@ -630,8 +630,18 @@ export default {
 									handler: "openCustomerDisplay",
 								}
 							: null,
-						// QZ Tray Setup hidden (custom silent-print process)
-						null,
+						// Full QZ Tray Setup stays hidden (custom silent-print process);
+						// only its Offline Silent Print section is offered.
+						this.isEnabledSetting(this.posProfile?.posa_silent_print)
+							? {
+									id: "qz-offline-silent-print",
+									label: __("Offline Silent Print"),
+									subtitle: __("Print without QZ prompt while offline"),
+									icon: "mdi-printer-wireless",
+									tone: "primary",
+									handler: "openQzTraySetup",
+								}
+							: null,
 					].filter(Boolean),
 				},
 				{

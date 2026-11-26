@@ -2,12 +2,15 @@
  * Online preparation for offline silent printing, run whenever the POS registers its
  * profile (uiStore.setRegisterData: startup, shift opening, profile change).
  *
- * Caches the company header and cashier first names for the offline raw receipt
- * (printContext).
+ * - Company header + cashier first names for the offline raw receipt (printContext).
+ * - The QZ signing key for this terminal (qzOfflineSigner), for silent-print profiles.
+ *   Refreshed on every page load so a regenerated certificate/key is picked up.
  *
  * Runs at most once per profile per page load and never throws.
  */
 import { cacheOfflineCompanyDetails, cacheOfflineUserFirstNames } from "./printContext";
+import { enableOfflineSigning } from "../posapp/services/qzOfflineSigner";
+import { parseBooleanSetting } from "../posapp/utils/stock";
 
 declare const frappe: any;
 
@@ -34,6 +37,14 @@ async function cachePrintContext(profileName: string) {
 	}
 }
 
+async function prepareSigningKey(profileName: string) {
+	try {
+		await enableOfflineSigning(profileName);
+	} catch (error) {
+		console.warn("Failed to prepare offline QZ signing", error);
+	}
+}
+
 export function prepareOfflinePrinting(profile: any): Promise<void> {
 	const profileName = profile?.name ? String(profile.name) : "";
 	if (!profileName || !canReachServer()) return Promise.resolve();
@@ -41,7 +52,12 @@ export function prepareOfflinePrinting(profile: any): Promise<void> {
 	const existing = prepared.get(profileName);
 	if (existing) return existing;
 
-	const run = cachePrintContext(profileName);
+	const run = (async () => {
+		await cachePrintContext(profileName);
+		if (parseBooleanSetting(profile.posa_silent_print)) {
+			await prepareSigningKey(profileName);
+		}
+	})();
 	prepared.set(profileName, run);
 	return run;
 }

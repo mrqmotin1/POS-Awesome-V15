@@ -207,4 +207,36 @@ describe("NavbarMenu action surfaces", () => {
 
 		expect((wrapper.vm as any).showQzTrayDialog).toBe(true);
 	});
+
+	it("offers Offline Silent Print to every user of a silent-print profile", async () => {
+		const employeeStore = useEmployeeStore();
+		employeeStore.setCurrentCashier({
+			user: "cashier@example.com",
+			full_name: "Main Cashier",
+			is_supervisor: false,
+		});
+
+		const terminalActions = (wrapper: any) =>
+			wrapper.vm.settingsSections.find((section: any) => section.id === "terminal").actions;
+
+		const wrapper = mountMenu();
+		await flushPromises();
+		const offlineAction = terminalActions(wrapper).find(
+			(action: any) => action.id === "qz-offline-silent-print",
+		);
+		expect(offlineAction).toEqual(
+			expect.objectContaining({
+				label: "Offline Silent Print",
+				handler: "openQzTraySetup",
+			}),
+		);
+		(wrapper.vm as any).handleAction(offlineAction);
+		expect((wrapper.vm as any).showQzTrayDialog).toBe(true);
+
+		const plain = mountMenu({ posProfile: { posa_silent_print: 0 } });
+		await flushPromises();
+		expect(
+			terminalActions(plain).some((action: any) => action.id === "qz-offline-silent-print"),
+		).toBe(false);
+	});
 });

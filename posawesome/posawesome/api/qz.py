@@ -104,6 +104,62 @@ def sign_message(message: str) -> str:
     return base64.b64encode(signature).decode("utf-8")
 
 
+OFFLINE_SIGNING_ROLES = ("System Manager", "POS Manager")
+
+
+def _ensure_offline_signing_allowed(pos_profile=None) -> None:
+    """Managers always; other users only through an authorized silent-print POS Profile."""
+    if frappe.session.user == "Guest":
+        raise frappe.PermissionError(_("Login required."))
+    if frappe.session.user == "Administrator" or set(OFFLINE_SIGNING_ROLES) & set(frappe.get_roles()):
+        return
+
+    from frappe.utils import cint
+
+    from posawesome.posawesome.api.pos_access import get_authorized_pos_profile
+
+    profile = get_authorized_pos_profile(pos_profile)
+    if not cint(profile.get("posa_silent_print")):
+        raise frappe.PermissionError(
+            _("POS Profile {0} does not use QZ Tray silent print.").format(profile.get("name"))
+        )
+
+
+@frappe.whitelist(methods=["POST"])
+def get_offline_signing_key(pos_profile=None) -> str:
+    """Return the QZ signing key (base64 PKCS#8 DER) so one POS terminal can sign offline.
+
+    The POS fetches it on every online load when its profile has "Use QZ Tray for Silent
+    Print", imports it as a non-extractable WebCrypto key and only uses it when the server
+    cannot sign (POS offline). It is the same key that sign_message uses, so the
+    certificate already installed in QZ Tray keeps working.
+    Anyone holding this key can send trusted requests to the QZ Tray of every terminal
+    that trusts the certificate, so it is limited to managers and users of an authorized
+    silent-print POS Profile (sign_message itself is already open to guests).
+    Returns "" when no key exists.
+    """
+    _ensure_offline_signing_allowed(pos_profile)
+
+    key_path = _key_path()
+    if not os.path.exists(key_path):
+        return ""
+
+    _x509, _hashes, serialization, _padding, _rsa, _name_oid = _require_cryptography()
+    private_key = serialization.load_pem_private_key(_read_bytes(key_path), password=None)
+    der = private_key.private_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+
+    frappe.logger("posawesome.qz").info(
+        "QZ offline signing key issued to %s from %s",
+        frappe.session.user,
+        getattr(frappe.local, "request_ip", None),
+    )
+    return base64.b64encode(der).decode("utf-8")
+
+
 @frappe.whitelist()
 def setup_qz_certificate() -> dict[str, str]:
     """Generate self-signed certificate + private key for QZ Tray signing."""

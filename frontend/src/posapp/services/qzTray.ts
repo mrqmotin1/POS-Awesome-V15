@@ -1,6 +1,7 @@
 import qz from "qz-tray";
 import { ref } from "vue";
 import { useUIStore } from "../stores/uiStore";
+import { signOffline } from "./qzOfflineSigner";
 
 declare const frappe: any;
 
@@ -24,6 +25,8 @@ export interface QzPrintDocumentOptions extends QzPrintHtmlOptions {
 
 const PRINTER_STORAGE_KEY = "posa_qz_printer_name";
 const CERT_READY_STORAGE_KEY = "posa_qz_cert_ready";
+// Public certificate PEM, kept so QZ can connect after the POS reloads while offline.
+const CERT_PEM_STORAGE_KEY = "posa_qz_certificate";
 const MANUAL_DISCONNECT_STORAGE_KEY = "posa_qz_manual_disconnect";
 const DEFAULT_PRINT_FORMAT = "Standard";
 const PROFILE_PRINTER_FIELD = "posa_qz_printer_name";
@@ -37,7 +40,7 @@ export const qzCertReady = ref(loadCertReady());
 export const qzReconnectPaused = ref(loadReconnectPaused());
 
 let securityInitialized = false;
-let cachedCertificate: string | null = null;
+let cachedCertificate: string | null = loadCachedCertificate();
 let certificateProvided = false;
 let connectPromise: Promise<boolean> | null = null;
 let certificateChecked = false;
@@ -170,6 +173,23 @@ export function resolveProfilePrinterName(profilePrinterName: string | undefined
 	return resolvePreferredPrinter(printers);
 }
 
+function loadCachedCertificate(): string | null {
+	try {
+		return localStorage.getItem(CERT_PEM_STORAGE_KEY) || null;
+	} catch {
+		return null;
+	}
+}
+
+function rememberCertificate(certificate: string) {
+	cachedCertificate = certificate;
+	try {
+		localStorage.setItem(CERT_PEM_STORAGE_KEY, certificate);
+	} catch {
+		// ignore storage errors; the in-memory copy still works for this session
+	}
+}
+
 /** Server signing cannot work: browser offline or the POS marked the server down. */
 function serverUnreachable() {
 	if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
@@ -181,38 +201,36 @@ function setupSecurity() {
 	securityInitialized = true;
 
 	qz.security.setCertificatePromise((resolve) => {
-		if (cachedCertificate) {
-			certificateProvided = true;
-			resolve(cachedCertificate);
-			return;
-		}
+		const useStoredCertificate = () => {
+			certificateProvided = Boolean(cachedCertificate);
+			if (!cachedCertificate) qzCertStatus.value = "untrusted";
+			resolve(cachedCertificate || undefined);
+		};
 
-		// Offline: connect anonymously; QZ Tray asks the cashier to Allow.
+		// The stored copy is only for offline reconnects; online always take the
+		// server's current certificate so a regenerated one replaces the old copy.
 		if (serverUnreachable()) {
-			certificateProvided = false;
-			qzCertStatus.value = "untrusted";
-			resolve(undefined);
+			useStoredCertificate();
 			return;
 		}
 
 		callServer<string>("posawesome.posawesome.api.qz.get_certificate")
 			.then((certificate) => {
 				if (certificate) {
-					cachedCertificate = certificate;
+					rememberCertificate(certificate);
 					certificateProvided = true;
 					qzCertReady.value = true;
 					saveCertReady(true);
+					resolve(certificate);
 				} else {
 					certificateProvided = false;
 					qzCertStatus.value = "untrusted";
+					resolve(undefined);
 				}
-				resolve(certificate || undefined);
 			})
 			.catch((error) => {
 				console.warn("Unable to fetch QZ certificate", error);
-				certificateProvided = false;
-				qzCertStatus.value = "untrusted";
-				resolve(undefined);
+				useStoredCertificate();
 			});
 	});
 
@@ -230,20 +248,28 @@ function setupSecurity() {
 				resolve(signature || undefined);
 			};
 
-			// Offline the server cannot sign: send the request unsigned and QZ Tray
-			// asks the cashier to Allow it.
+			// Offline: sign on this terminal with the key stored by qzOfflineSigner.
+			// Without a stored key the request goes unsigned and QZ asks to Allow.
+			const signLocally = () =>
+				signOffline(toSign)
+					.then(accept)
+					.catch((error) => {
+						console.warn("Unable to sign QZ payload offline", error);
+						accept(undefined);
+					});
+
 			if (serverUnreachable()) {
-				accept(undefined);
+				void signLocally();
 				return;
 			}
 
 			callServer<string>("posawesome.posawesome.api.qz.sign_message", {
 				message: toSign,
 			})
-				.then(accept)
+				.then((signature) => (signature ? accept(signature) : signLocally()))
 				.catch((error) => {
 					console.warn("Unable to sign QZ payload on the server", error);
-					accept(undefined);
+					return signLocally();
 				});
 		};
 	});
@@ -391,7 +417,7 @@ export async function checkQzCertificateOnce() {
 	try {
 		const certificate = await callServer<string>("posawesome.posawesome.api.qz.get_certificate");
 		if (certificate) {
-			cachedCertificate = certificate;
+			rememberCertificate(certificate);
 			qzCertReady.value = true;
 			saveCertReady(true);
 		}

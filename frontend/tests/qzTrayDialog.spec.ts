@@ -55,6 +55,23 @@ vi.mock("../src/posapp/services/qzTray", async () => {
 	};
 });
 
+const offlineSigner = vi.hoisted(() => ({
+	enabled: false,
+	enableOfflineSigning: vi.fn(async () => {
+		offlineSigner.enabled = true;
+	}),
+	disableOfflineSigning: vi.fn(async () => {
+		offlineSigner.enabled = false;
+	}),
+	hasOfflineSigningKey: vi.fn(async () => offlineSigner.enabled),
+}));
+
+vi.mock("../src/posapp/services/qzOfflineSigner", () => ({
+	enableOfflineSigning: offlineSigner.enableOfflineSigning,
+	disableOfflineSigning: offlineSigner.disableOfflineSigning,
+	hasOfflineSigningKey: offlineSigner.hasOfflineSigningKey,
+}));
+
 const BoxStub = defineComponent({
 	setup(_, { slots }) {
 		return () => h("div", {}, slots.default?.());
@@ -131,10 +148,11 @@ const globalComponents = {
 	VSelect: VSelectStub,
 };
 
-const mountDialog = () =>
+const mountDialog = (props: Record<string, unknown> = {}) =>
 	mount(QzTrayDialog, {
 		props: {
 			modelValue: true,
+			...props,
 		},
 		global: {
 			components: globalComponents,
@@ -192,5 +210,61 @@ describe("QzTrayDialog", () => {
 				color: "success",
 			}),
 		);
+	});
+
+	describe("offline silent print", () => {
+		beforeEach(() => {
+			offlineSigner.enabled = false;
+			offlineSigner.enableOfflineSigning.mockClear();
+			offlineSigner.disableOfflineSigning.mockClear();
+			qzTrayService.qzCertReady.value = true;
+		});
+
+		it("offline-only mode shows just the Offline Silent Print section", async () => {
+			const wrapper = mountDialog({ offlineOnly: true });
+			await flushPromises();
+
+			expect(wrapper.text()).toContain("Offline Silent Print");
+			expect(wrapper.text()).not.toContain("Connect");
+			expect(wrapper.text()).not.toContain("Generate Certificate");
+			expect(wrapper.find('[data-test="qz-save-profile-printer"]').exists()).toBe(false);
+			expect(wrapper.get('[data-test="qz-offline-signing-status"]').text()).toContain(
+				"Not enabled on this terminal",
+			);
+			expect(wrapper.find('[data-test="qz-offline-signing-enable"]').exists()).toBe(true);
+		});
+
+		it("offline-only mode does not connect QZ or load printers when opened", async () => {
+			const wrapper = mountDialog({ modelValue: false, offlineOnly: true });
+			vi.mocked(qzTrayService.connectQzTray).mockClear();
+			qzTrayService.qzConnected.value = false;
+
+			await wrapper.setProps({ modelValue: true });
+			await flushPromises();
+
+			expect(qzTrayService.checkQzCertificateOnce).toHaveBeenCalled();
+			expect(qzTrayService.connectQzTray).not.toHaveBeenCalled();
+			expect(offlineSigner.hasOfflineSigningKey).toHaveBeenCalled();
+		});
+
+		it("lets any user enable it with the POS Profile and remove it on this terminal", async () => {
+			const wrapper = mountDialog({ offlineOnly: true });
+			await flushPromises();
+
+			await wrapper.get('[data-test="qz-offline-signing-enable"]').trigger("click");
+			await flushPromises();
+
+			expect(offlineSigner.enableOfflineSigning).toHaveBeenCalledTimes(1);
+			expect(offlineSigner.enableOfflineSigning).toHaveBeenCalledWith("Main POS");
+			expect(wrapper.get('[data-test="qz-offline-signing-status"]').text()).toContain(
+				"Enabled on this terminal",
+			);
+
+			await wrapper.get('[data-test="qz-offline-signing-disable"]').trigger("click");
+			await flushPromises();
+
+			expect(offlineSigner.disableOfflineSigning).toHaveBeenCalledTimes(1);
+			expect(wrapper.find('[data-test="qz-offline-signing-disable"]').exists()).toBe(false);
+		});
 	});
 });
