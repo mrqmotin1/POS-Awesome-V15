@@ -170,6 +170,12 @@ export function resolveProfilePrinterName(profilePrinterName: string | undefined
 	return resolvePreferredPrinter(printers);
 }
 
+/** Server signing cannot work: browser offline or the POS marked the server down. */
+function serverUnreachable() {
+	if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
+	return typeof window !== "undefined" && (window as any).serverOnline === false;
+}
+
 function setupSecurity() {
 	if (securityInitialized) return;
 	securityInitialized = true;
@@ -178,6 +184,14 @@ function setupSecurity() {
 		if (cachedCertificate) {
 			certificateProvided = true;
 			resolve(cachedCertificate);
+			return;
+		}
+
+		// Offline: connect anonymously; QZ Tray asks the cashier to Allow.
+		if (serverUnreachable()) {
+			certificateProvided = false;
+			qzCertStatus.value = "untrusted";
+			resolve(undefined);
 			return;
 		}
 
@@ -205,23 +219,31 @@ function setupSecurity() {
 	qz.security.setSignatureAlgorithm("SHA512");
 	qz.security.setSignaturePromise((toSign) => {
 		return (resolve) => {
+			const accept = (signature: string | null | undefined) => {
+				if (signature && certificateProvided) {
+					qzCertStatus.value = "trusted";
+					qzCertReady.value = true;
+					saveCertReady(true);
+				} else {
+					qzCertStatus.value = "untrusted";
+				}
+				resolve(signature || undefined);
+			};
+
+			// Offline the server cannot sign: send the request unsigned and QZ Tray
+			// asks the cashier to Allow it.
+			if (serverUnreachable()) {
+				accept(undefined);
+				return;
+			}
+
 			callServer<string>("posawesome.posawesome.api.qz.sign_message", {
 				message: toSign,
 			})
-				.then((signature) => {
-					if (signature && certificateProvided) {
-						qzCertStatus.value = "trusted";
-						qzCertReady.value = true;
-						saveCertReady(true);
-					} else {
-						qzCertStatus.value = "untrusted";
-					}
-					resolve(signature || undefined);
-				})
+				.then(accept)
 				.catch((error) => {
-					console.warn("Unable to sign QZ payload", error);
-					qzCertStatus.value = "untrusted";
-					resolve(undefined);
+					console.warn("Unable to sign QZ payload on the server", error);
+					accept(undefined);
 				});
 		};
 	});

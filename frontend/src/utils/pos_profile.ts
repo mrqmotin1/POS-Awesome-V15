@@ -7,6 +7,7 @@ import {
 	setBootstrapSnapshot,
 } from "../offline/index";
 import { createBootstrapSnapshotFromRegisterData } from "../offline/bootstrapSnapshot";
+import { prepareOfflinePrinting } from "../offline/prepareOfflinePrinting";
 
 declare const __BUILD_VERSION__: string;
 declare const frappe: any;
@@ -41,6 +42,9 @@ async function cachePrintTemplateAndTerms(profile: any) {
 	} catch (e) {
 		console.error("Failed to fetch terms and conditions", e);
 	}
+
+	// Company header, cashier names and the QZ signing key for offline silent print.
+	await prepareOfflinePrinting(profile);
 }
 
 function hasProfileChanged(currentProfile: any, nextProfile: any) {

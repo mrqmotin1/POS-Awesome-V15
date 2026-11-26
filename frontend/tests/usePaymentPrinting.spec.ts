@@ -36,6 +36,14 @@ vi.mock("../src/offline_print_template", () => ({
 	default: vi.fn(async () => "<html></html>"),
 }));
 
+vi.mock("../src/offline_raw_print_template", () => ({
+	default: vi.fn(async () => "RAW-ESCPOS"),
+}));
+
+vi.mock("../src/posapp/services/qzTray", () => ({
+	printHtmlViaQz: vi.fn(async () => undefined),
+}));
+
 import { usePaymentPrinting } from "../src/posapp/composables/pos/payments/usePaymentPrinting";
 import { silentPrint, watchPrintWindow } from "../src/posapp/plugins/print";
 import {
@@ -44,6 +52,8 @@ import {
 } from "../src/posapp/services/documentPrint";
 import { isOffline } from "../src/offline/index";
 import { printExchangeReceipt } from "../src/posapp/services/exchangeReceiptPrint";
+import { printHtmlViaQz } from "../src/posapp/services/qzTray";
+import renderOfflineInvoiceRaw from "../src/offline_raw_print_template";
 
 describe("usePaymentPrinting", () => {
 	beforeEach(() => {
@@ -394,5 +404,112 @@ describe("usePaymentPrinting", () => {
 			expect.stringContaining("trigger_print=0"),
 			expect.objectContaining({ triggerPrint: "1" }),
 		);
+	});
+	describe("offline silent print via QZ Tray", () => {
+		const silentProfile = {
+			print_format_for_online: "raw-sales-invoice",
+			print_format: "raw-sales-invoice",
+			letter_head: 0,
+			posa_silent_print: 1,
+			custom_pos_printer: "Epson TM-T81III",
+		};
+		const offlineInvoice = { doctype: "POS Invoice", posa_client_request_id: "inv-1", items: [] };
+		const fakeWindow = () =>
+			({
+				document: { write: vi.fn(), close: vi.fn() },
+				focus: vi.fn(),
+				print: vi.fn(),
+				close: vi.fn(),
+				closed: true,
+			}) as any;
+
+		beforeEach(() => {
+			(isOffline as any).mockReturnValue(true);
+		});
+
+		it("sends the offline raw receipt to the POS Profile printer like online", async () => {
+			const openSpy = vi.spyOn(window, "open");
+			const { printOfflineInvoice } = usePaymentPrinting({
+				invoiceDoc: ref(offlineInvoice),
+				posProfile: ref(silentProfile),
+				invoiceType: ref("Invoice"),
+			});
+
+			await printOfflineInvoice(offlineInvoice);
+
+			expect(renderOfflineInvoiceRaw).toHaveBeenCalledWith(offlineInvoice);
+			expect(printHtmlViaQz).toHaveBeenCalledWith("RAW-ESCPOS", {
+				printerName: "Epson TM-T81III",
+				encoding: "ISO-8859-1",
+			});
+			expect(openSpy).not.toHaveBeenCalled();
+			openSpy.mockRestore();
+		});
+
+		it("asks before falling back to the browser when QZ fails", async () => {
+			(printHtmlViaQz as any).mockRejectedValueOnce(new Error("QZ Tray not running"));
+			(confirmDocumentPrintFallback as any).mockReturnValueOnce(true);
+			const openSpy = vi.spyOn(window, "open").mockReturnValue(fakeWindow());
+			const { printOfflineInvoice } = usePaymentPrinting({
+				invoiceDoc: ref(offlineInvoice),
+				posProfile: ref(silentProfile),
+				invoiceType: ref("Invoice"),
+			});
+
+			await printOfflineInvoice(offlineInvoice);
+
+			expect(confirmDocumentPrintFallback).toHaveBeenCalledWith(expect.any(Error), { raw: true });
+			expect(openSpy).toHaveBeenCalledWith("", "_blank");
+			openSpy.mockRestore();
+		});
+
+		it("prints nothing else when the cashier declines the browser fallback", async () => {
+			(printHtmlViaQz as any).mockRejectedValueOnce(new Error("QZ Tray not running"));
+			(confirmDocumentPrintFallback as any).mockReturnValueOnce(false);
+			const openSpy = vi.spyOn(window, "open");
+			const { printOfflineInvoice } = usePaymentPrinting({
+				invoiceDoc: ref(offlineInvoice),
+				posProfile: ref(silentProfile),
+				invoiceType: ref("Invoice"),
+			});
+
+			await printOfflineInvoice(offlineInvoice);
+
+			expect(openSpy).not.toHaveBeenCalled();
+			openSpy.mockRestore();
+		});
+
+		it("keeps the browser receipt for profiles without QZ silent print", async () => {
+			const openSpy = vi.spyOn(window, "open").mockReturnValue(fakeWindow());
+			const { printOfflineInvoice } = usePaymentPrinting({
+				invoiceDoc: ref(offlineInvoice),
+				posProfile: ref({ ...silentProfile, posa_silent_print: 0 }),
+				invoiceType: ref("Invoice"),
+			});
+
+			await printOfflineInvoice(offlineInvoice);
+
+			expect(printHtmlViaQz).not.toHaveBeenCalled();
+			expect(openSpy).toHaveBeenCalledWith("", "_blank");
+			openSpy.mockRestore();
+		});
+
+		it("routes loadPrintPage through QZ while offline instead of the browser", async () => {
+			const doc = { ...offlineInvoice, name: "ACC-PSINV-2026-00042" };
+			const { loadPrintPage } = usePaymentPrinting({
+				invoiceDoc: ref(doc),
+				posProfile: ref(silentProfile),
+				invoiceType: ref("Invoice"),
+			});
+
+			await loadPrintPage({ doc, doctype: "POS Invoice" });
+
+			expect(printHtmlViaQz).toHaveBeenCalledWith("RAW-ESCPOS", {
+				printerName: "Epson TM-T81III",
+				encoding: "ISO-8859-1",
+			});
+			expect(printDocumentViaConfiguredQz).not.toHaveBeenCalled();
+			expect(silentPrint).not.toHaveBeenCalled();
+		});
 	});
 });

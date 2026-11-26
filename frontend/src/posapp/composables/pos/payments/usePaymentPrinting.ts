@@ -1,5 +1,7 @@
 import { unref, type Ref } from "vue";
 import renderOfflineInvoiceHTML from "../../../../offline_print_template";
+import renderOfflineInvoiceRaw from "../../../../offline_raw_print_template";
+import { printHtmlViaQz } from "../../../services/qzTray";
 import {
 	appendDebugPrintParam,
 	isDebugPrintEnabled,
@@ -87,8 +89,39 @@ export function usePaymentPrinting(options: PaymentPrintingOptions) {
 		}
 	};
 
+	// "Use QZ Tray for Silent Print" (server raw print format via QZ) — not the generic
+	// posa_raw_printing builder, which keeps its own offline handling below.
+	const shouldPrintOfflineViaQz = (profile: any) =>
+		Boolean(profile) &&
+		shouldUseConfiguredQzDocumentPrinting(profile) &&
+		!shouldUseRawDocumentPrinting(profile);
+
+	/**
+	 * Offline equivalent of printDocumentViaQz: same QZ call, encoding and POS Profile
+	 * printer; only the ESC/POS comes from the browser port of the raw print format.
+	 * Offline the server cannot sign the QZ request, so QZ Tray asks the cashier to Allow.
+	 * Returns true when done (printed, or the cashier declined the browser fallback).
+	 */
+	const printOfflineViaQz = async (invoice: any, profile: any) => {
+		try {
+			const raw = await renderOfflineInvoiceRaw(invoice);
+			await printHtmlViaQz(raw, {
+				printerName: profile?.custom_pos_printer || undefined,
+				encoding: "ISO-8859-1",
+			});
+			return true;
+		} catch (error) {
+			console.warn("Offline QZ Tray print failed", error);
+			return !confirmDocumentPrintFallback(error, { raw: true });
+		}
+	};
+
 	const printOfflineInvoice = async (invoice: any) => {
 		if (!invoice) return;
+		const profile = unref(posProfile);
+		if (shouldPrintOfflineViaQz(profile) && (await printOfflineViaQz(invoice, profile))) {
+			return;
+		}
 		const html = await renderOfflineInvoiceHTML(invoice);
 		const win = window.open("", "_blank");
 		if (!win) {
@@ -217,6 +250,9 @@ export function usePaymentPrinting(options: PaymentPrintingOptions) {
 				if (confirmDocumentPrintFallback(offlineError, { raw: true, offline: true })) {
 					silentPrint(url, printOptions);
 				}
+				return;
+			}
+			if (offline && (await printOfflineViaQz(doc, profile))) {
 				return;
 			}
 			silentPrint(url, printOptions);
