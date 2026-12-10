@@ -5,7 +5,15 @@
 
 			<v-card-text class="pa-0 white-background">
 				<v-container class="pa-6">
-					<v-row class="mb-6">
+					<v-row v-if="isBlind" class="mb-6">
+						<v-col cols="12" class="pa-1">
+							<v-alert type="info" variant="tonal" density="comfortable" class="blind-closing-note">
+								<strong>{{ __("Count the drawer") }}</strong>
+								{{ __("and enter what you have for each payment method. For card, use the total on the card machine's settlement slip.") }}
+							</v-alert>
+						</v-col>
+					</v-row>
+					<v-row v-else class="mb-6">
 						<v-col cols="12" class="pa-1">
 							<ShiftOverview
 								:loading="overviewLoading"
@@ -37,6 +45,7 @@
 							<PaymentReconciliation
 								:payments="dialog_data.payment_reconciliation"
 								:headers="headers"
+								:blind="isBlind"
 								:items-per-page="itemsPerPage"
 								:company-currency-symbol="companyCurrencySymbol"
 								:currency-symbol="currencySymbol"
@@ -89,7 +98,7 @@
 
 <script>
 import { useUIStore } from "../../../stores/uiStore.js";
-import { ref, inject, onMounted, onBeforeUnmount, watch } from "vue";
+import { computed, inject, onMounted, onBeforeUnmount, watch } from "vue";
 import { useClosingShift } from "../../../composables/pos/closing/useClosingShift";
 import { useClosingSummary } from "../../../composables/pos/closing/useClosingSummary";
 
@@ -142,7 +151,6 @@ export default {
 		// formatters
 		const summary = useClosingSummary(overview, pos_profile, dialog_data, summaryFormatters);
 
-		const headers = ref([]);
 		const baseHeaders = [
 			{
 				title: __("Mode of Payment"),
@@ -202,6 +210,22 @@ export default {
 			},
 		];
 
+		// Blind closing (our fork, Dec 2026): the server marks the closing it sends a
+		// blind cashier with blind_closing and leaves every figure out of it.
+		const isBlind = computed(() => !!dialog_data.value?.blind_closing);
+		const blindHeaders = [
+			baseHeaders[0],
+			baseHeaders[1],
+			{
+				title: __("Counted Amount"),
+				value: "closing_amount_in_currency",
+				align: "end",
+				sortable: false,
+			},
+		];
+		const fullHeaders = [...baseHeaders, ...extendedHeaders];
+		const headers = computed(() => (isBlind.value ? blindHeaders : fullHeaders));
+
 		const handleKeydown = (event) => {
 			if (event.key === "Escape" && closingDialog.value) {
 				closeDialog();
@@ -209,14 +233,15 @@ export default {
 		};
 
 		onMounted(() => {
-			headers.value = [...baseHeaders];
 			window.addEventListener("keydown", handleKeydown);
 
 			if (eventBus) {
 				eventBus.on("open_ClosingDialog", (data) => {
 					closingDialog.value = true;
 					dialog_data.value = data;
-					fetchOverview(data.pos_opening_shift, pos_profile.value?.currency);
+					if (!data?.blind_closing) {
+						fetchOverview(data.pos_opening_shift, pos_profile.value?.currency);
+					}
 				});
 			} else {
 				console.error("ClosingDialog: eventBus not provided");
@@ -235,11 +260,6 @@ export default {
 			(profile) => {
 				if (profile) {
 					pos_profile.value = profile;
-					if (!pos_profile.value.hide_expected_amount) {
-						headers.value = [...baseHeaders, ...extendedHeaders];
-					} else {
-						headers.value = [...baseHeaders];
-					}
 				}
 			},
 			{ deep: true, immediate: true },
@@ -267,6 +287,7 @@ export default {
 			isCashMode: summary.isCashMode,
 			overpaymentDeductionForCurrency: summary.overpaymentDeductionForCurrency,
 			headers,
+			isBlind,
 			itemsPerPage: 20,
 		};
 	},
@@ -281,6 +302,10 @@ export default {
 
 .white-background {
 	background-color: rgb(var(--v-theme-surface));
+}
+
+.blind-closing-note {
+	font-size: 1rem;
 }
 
 .dialog-actions-container {

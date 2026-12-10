@@ -45,6 +45,15 @@ def get_closing_shift_overview(pos_opening_shift):
         frappe.throw(_("Unable to resolve POS Opening Shift."))
 
     pos_profile = opening_shift_doc.pos_profile
+
+    # Blind closing: a cashier gets no shift totals at all (see creation.is_blind_closing).
+    from posawesome.posawesome.doctype.pos_closing_shift.closing_processing.creation import (
+        is_blind_closing,
+    )
+
+    if is_blind_closing(pos_profile):
+        return {"blind_closing": 1}
+
     company = opening_shift_doc.company
     company_currency = frappe.get_cached_value("Company", company, "default_currency")
 

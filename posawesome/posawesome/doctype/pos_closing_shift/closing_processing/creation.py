@@ -1,6 +1,6 @@
 import frappe
 from frappe import _
-from frappe.utils import flt, json
+from frappe.utils import cint, flt, json
 from posawesome.posawesome.doctype.pos_closing_shift.closing_processing.utils import get_base_value
 from posawesome.posawesome.doctype.pos_closing_shift.closing_processing.data import (
     get_pos_invoices,
@@ -78,16 +78,123 @@ def normalize_pos_payment_references(closing_shift_doc):
         closing_shift_doc.flags.ignore_mandatory = True
 
 
+# Blind closing (our fork, Dec 2026): with the POS Profile switch "Blind Closing"
+# (fieldname hide_expected_amount) on, whoever closes the shift types what they
+# counted. The browser gets no opening, expected or sales figures at all, and on
+# submit the server works the figures out again itself. Nobody is exempt (operator,
+# 10 Dec 2026: shop cashiers often hold Sales Manager); the full closing is read in Desk.
+def is_blind_closing(pos_profile):
+    """True when shifts on this POS Profile are closed blind."""
+    if not pos_profile:
+        return False
+    return bool(cint(frappe.get_cached_value("POS Profile", pos_profile, "hide_expected_amount")))
+
+
+def _opening_shift_profile(opening_shift_name, fallback=None):
+    """The POS Profile stored on the opening shift, never the one the browser sent."""
+    if opening_shift_name:
+        stored = frappe.db.get_value("POS Opening Shift", opening_shift_name, "pos_profile")
+        if isinstance(stored, str) and stored:
+            return stored
+    return fallback
+
+
+def _invoice_doctype(pos_profile):
+    use_pos_invoice = frappe.db.get_value(
+        "POS Profile",
+        pos_profile,
+        "create_pos_invoice_instead_of_sales_invoice",
+    )
+    return "POS Invoice" if use_pos_invoice else "Sales Invoice"
+
+
+def _add_profile_payment_methods(payments, pos_profile, company_currency):
+    """Return the rows with every payment method of the POS Profile listed, so a
+    row appearing never tells a blind cashier that a method was used."""
+    rows = list(payments or [])
+    seen = {(row.mode_of_payment, row.get("currency") or company_currency) for row in rows}
+    profile_methods = frappe.get_all(
+        "POS Payment Method",
+        filters={"parent": pos_profile, "parenttype": "POS Profile"},
+        fields=["mode_of_payment"],
+        order_by="idx asc",
+    )
+    for method in profile_methods or []:
+        mode = method.get("mode_of_payment")
+        if not mode or (mode, company_currency) in seen:
+            continue
+        seen.add((mode, company_currency))
+        rows.append(
+            frappe._dict(
+                {
+                    "mode_of_payment": mode,
+                    "currency": company_currency,
+                    "opening_amount": 0,
+                    "opening_amount_in_currency": 0,
+                    "expected_amount": 0,
+                    "expected_amount_in_currency": 0,
+                }
+            )
+        )
+    return rows
+
+
+def _blind_closing_view(closing_shift, payments, company_currency, pos_profile):
+    """What a blind cashier's browser receives: the payment methods to count, nothing else."""
+    rows = _add_profile_payment_methods(payments, pos_profile, company_currency)
+    return {
+        "doctype": "POS Closing Shift",
+        "blind_closing": 1,
+        "pos_opening_shift": closing_shift.pos_opening_shift,
+        "period_start_date": closing_shift.period_start_date,
+        "period_end_date": closing_shift.period_end_date,
+        "pos_profile": pos_profile,
+        "user": closing_shift.user,
+        "company": closing_shift.company,
+        "grand_total": 0,
+        "net_total": 0,
+        "total_quantity": 0,
+        "pos_transactions": [],
+        "taxes": [],
+        "pos_payments": [],
+        "payment_reconciliation": [
+            {
+                "mode_of_payment": row.mode_of_payment,
+                "currency": row.get("currency") or company_currency,
+                "opening_amount": 0,
+                "opening_amount_in_currency": 0,
+                "expected_amount": 0,
+                "expected_amount_in_currency": 0,
+                "closing_amount": None,
+                "closing_amount_in_currency": None,
+            }
+            for row in rows
+        ],
+    }
+
+
 @frappe.whitelist()
 def make_closing_shift_from_opening(opening_shift):
     opening_shift = json.loads(opening_shift)
-    use_pos_invoice = frappe.db.get_value(
-        "POS Profile",
-        opening_shift.get("pos_profile"),
-        "create_pos_invoice_instead_of_sales_invoice",
-    )
-    doctype = "POS Invoice" if use_pos_invoice else "Sales Invoice"
+    pos_profile = _opening_shift_profile(opening_shift.get("name"), opening_shift.get("pos_profile"))
+    doctype = _invoice_doctype(opening_shift.get("pos_profile"))
     skipped_printed_invoices = submit_printed_invoices(opening_shift.get("name"), doctype)
+    closing_shift, payments, company_currency = _build_closing_shift(opening_shift, doctype)
+
+    if is_blind_closing(pos_profile):
+        return {
+            "closing_shift": _blind_closing_view(closing_shift, payments, company_currency, pos_profile),
+            "skipped_printed_invoices": skipped_printed_invoices,
+        }
+
+    return {
+        "closing_shift": closing_shift,
+        "skipped_printed_invoices": skipped_printed_invoices,
+    }
+
+
+def _build_closing_shift(opening_shift, doctype):
+    """Build the closing (rows, totals, invoices) for an opening shift dict."""
     closing_shift = frappe.new_doc("POS Closing Shift")
     closing_shift.pos_opening_shift = opening_shift.get("name")
     closing_shift.period_start_date = opening_shift.get("period_start_date")
@@ -283,18 +390,51 @@ def make_closing_shift_from_opening(opening_shift):
     closing_shift.set("taxes", taxes)
     closing_shift.set("pos_payments", pos_payments_table)
 
-    return {
-        "closing_shift": closing_shift,
-        "skipped_printed_invoices": skipped_printed_invoices,
-    }
+    return closing_shift, payments, company_currency
 
 
 @frappe.whitelist()
 def submit_closing_shift(closing_shift):
     closing_shift = json.loads(closing_shift)
-    closing_shift_doc = frappe.get_doc(closing_shift)
+    pos_profile = _opening_shift_profile(closing_shift.get("pos_opening_shift"))
+    if is_blind_closing(pos_profile):
+        closing_shift_doc = _blind_closing_doc(closing_shift, pos_profile)
+    else:
+        closing_shift_doc = frappe.get_doc(closing_shift)
     closing_shift_doc.flags.ignore_permissions = True
     normalize_pos_payment_references(closing_shift_doc)
     closing_shift_doc.save()
     closing_shift_doc.submit()
     return closing_shift_doc.name
+
+
+def _blind_closing_doc(submitted, pos_profile):
+    """Rebuild a blind closing on the server: opening, expected and totals from the
+    database, only the counted amounts from the browser."""
+    opening_name = submitted.get("pos_opening_shift")
+    opening_shift = frappe.get_doc("POS Opening Shift", opening_name).as_dict()
+    closing_shift, payments, company_currency = _build_closing_shift(
+        opening_shift, _invoice_doctype(pos_profile)
+    )
+    rows = _add_profile_payment_methods(payments, pos_profile, company_currency)
+
+    counted = {}
+    for row in submitted.get("payment_reconciliation") or []:
+        key = (row.get("mode_of_payment"), row.get("currency") or company_currency)
+        counted[key] = row.get("closing_amount_in_currency")
+        if counted[key] in (None, ""):
+            counted[key] = row.get("closing_amount")
+
+    for row in rows:
+        key = (row.mode_of_payment, row.get("currency") or company_currency)
+        value = counted.get(key)
+        if value in (None, ""):
+            frappe.throw(
+                _("Enter the counted amount for {0} ({1}).").format(row.mode_of_payment, key[1]),
+                title=_("Counted amount missing"),
+            )
+        row.closing_amount_in_currency = flt(value)
+        row.closing_amount = flt(value)
+
+    closing_shift.set("payment_reconciliation", rows)
+    return closing_shift

@@ -1,4 +1,5 @@
 import { ref } from "vue";
+import { useToastStore } from "../../../stores/toastStore.js";
 
 declare const frappe: any;
 
@@ -273,6 +274,11 @@ export function useClosingShift(eventBus: any) {
 			isNaN(parseFloat(p.closing_amount_in_currency ?? p.closing_amount)),
 		);
 		if (invalid) {
+			const __ = (window as any).__ || ((t: string) => t);
+			useToastStore().show({
+				title: __("Enter the counted amount for every payment method"),
+				color: "warning",
+			});
 			return false;
 		}
 		if (eventBus) {

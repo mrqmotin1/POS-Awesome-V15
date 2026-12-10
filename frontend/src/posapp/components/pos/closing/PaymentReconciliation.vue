@@ -5,7 +5,11 @@
 				{{ __("Payment Reconciliation") }}
 			</h4>
 			<p class="text-body-2 text-grey">
-				{{ __("Verify closing amounts for each payment method") }}
+				{{
+					blind
+						? __("Enter the amount counted for each payment method")
+						: __("Verify closing amounts for each payment method")
+				}}
 			</p>
 		</div>
 
@@ -22,7 +26,7 @@
 				<v-text-field
 					v-model="props.item.closing_amount_in_currency"
 					:rules="[closingAmountRule]"
-					:label="$frappe._('Edit')"
+					:label="blind ? __('Counted') : $frappe._('Edit')"
 					single-line
 					counter
 					type="number"
@@ -76,6 +80,10 @@ const props = defineProps({
 		default: 20,
 	},
 	companyCurrencySymbol: String,
+	blind: {
+		type: Boolean,
+		default: false,
+	},
 	currencySymbol: {
 		type: Function,
 		default: () => "",
