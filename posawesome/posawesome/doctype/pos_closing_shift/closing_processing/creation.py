@@ -139,9 +139,29 @@ def _add_profile_payment_methods(payments, pos_profile, company_currency):
     return rows
 
 
+def _not_counted_modes():
+    """Payment methods ticked "Not counted at closing" on Mode of Payment (e.g. Customer
+    Credit): not money in the drawer, so a blind cashier does not count them."""
+    if not frappe.db.has_column("Mode of Payment", "posa_not_counted_at_closing"):
+        return set()
+    return set(
+        frappe.get_all(
+            "Mode of Payment",
+            filters={"posa_not_counted_at_closing": 1},
+            pluck="name",
+        )
+        or []
+    )
+
+
 def _blind_closing_view(closing_shift, payments, company_currency, pos_profile):
     """What a blind cashier's browser receives: the payment methods to count, nothing else."""
-    rows = _add_profile_payment_methods(payments, pos_profile, company_currency)
+    not_counted = _not_counted_modes()
+    rows = [
+        row
+        for row in _add_profile_payment_methods(payments, pos_profile, company_currency)
+        if row.mode_of_payment not in not_counted
+    ]
     return {
         "doctype": "POS Closing Shift",
         "blind_closing": 1,
@@ -425,8 +445,14 @@ def _blind_closing_doc(submitted, pos_profile):
         if counted[key] in (None, ""):
             counted[key] = row.get("closing_amount")
 
+    not_counted = _not_counted_modes()
     for row in rows:
         key = (row.mode_of_payment, row.get("currency") or company_currency)
+        if row.mode_of_payment in not_counted:
+            # not in the drawer: recorded as counted = expected, so no false over/short
+            row.closing_amount_in_currency = flt(row.get("expected_amount_in_currency"))
+            row.closing_amount = flt(row.get("expected_amount"))
+            continue
         value = counted.get(key)
         if value in (None, ""):
             frappe.throw(

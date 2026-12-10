@@ -65,7 +65,7 @@ CARD_SALE = AttrDict(
 )
 
 
-def make_frappe(blind_switch=1, roles=("Sales User",), profile_methods=("Cash", "Card", "Tabby")):
+def make_frappe(blind_switch=1, roles=("Sales User",), profile_methods=("Cash", "Card", "Tabby"), not_counted=()):
     """A frappe stand-in for creation.py with one card sale on a Cash float of 1,000."""
     f = MagicMock()
 
@@ -84,10 +84,13 @@ def make_frappe(blind_switch=1, roles=("Sales User",), profile_methods=("Cash", 
     def get_all(doctype, **kwargs):
         if doctype == "POS Payment Method":
             return [AttrDict(mode_of_payment=m) for m in profile_methods]
+        if doctype == "Mode of Payment":
+            return list(not_counted)
         return []
 
     f.get_cached_value.side_effect = cached_value
     f.db.get_value.side_effect = db_value
+    f.db.has_column.return_value = True
     f.get_value.return_value = "Cash"
     f.get_all.side_effect = get_all
     f.get_roles.return_value = list(roles)
@@ -208,6 +211,27 @@ class TestBlindClosing(unittest.TestCase):
             overview.frappe, "get_doc", return_value=opening
         ):
             self.assertEqual(overview.get_closing_shift_overview("POS-OPEN-1"), {"blind_closing": 1})
+
+    def test_not_counted_method_is_not_shown_to_a_blind_cashier(self, *_):
+        with patch(f"{CREATION}.frappe", make_frappe(not_counted=("Tabby",))):
+            shift = creation.make_closing_shift_from_opening(json.dumps(OPENING))["closing_shift"]
+        self.assertEqual([r["mode_of_payment"] for r in shift["payment_reconciliation"]], ["Cash", "Card"])
+
+    def test_not_counted_method_is_recorded_as_expected(self, *_):
+        # Card used for 49.97 but ticked "Not counted at closing": no count needed, no difference
+        submitted = {
+            "pos_opening_shift": "POS-OPEN-1",
+            "payment_reconciliation": [
+                {"mode_of_payment": "Cash", "currency": "AED", "closing_amount_in_currency": 1000},
+                {"mode_of_payment": "Tabby", "currency": "AED", "closing_amount_in_currency": 0},
+            ],
+        }
+        with patch(f"{CREATION}.frappe", make_frappe(not_counted=("Card",))):
+            doc = creation._blind_closing_doc(submitted, "Counter - 1")
+        rows = {r.mode_of_payment: r for r in doc.tables["payment_reconciliation"]}
+        self.assertAlmostEqual(rows["Card"].closing_amount_in_currency, 49.97)
+        self.assertAlmostEqual(rows["Card"].closing_amount, 49.97)
+        self.assertEqual(rows["Cash"].closing_amount_in_currency, 1000)
 
 
 if __name__ == "__main__":
