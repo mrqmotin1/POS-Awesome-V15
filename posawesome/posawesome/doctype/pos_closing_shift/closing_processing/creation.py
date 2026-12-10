@@ -1,5 +1,4 @@
 import frappe
-from frappe import _
 from frappe.utils import cint, flt, json
 from posawesome.posawesome.doctype.pos_closing_shift.closing_processing.utils import get_base_value
 from posawesome.posawesome.doctype.pos_closing_shift.closing_processing.data import (
@@ -313,7 +312,7 @@ def _build_closing_shift(opening_shift, doctype):
             existing_tax = [tx for tx in taxes if tx.account_head == t.account_head and tx.rate == t.rate]
             if existing_tax:
                 existing_tax[0].amount += get_base_value(
-                    t, "tax_amount", "base_tax_amount", d.get("conversion_rate")
+                    t, "tax_amount_after_discount_amount", "base_tax_amount_after_discount_amount", d.get("conversion_rate")
                 )
             else:
                 taxes.append(
@@ -322,7 +321,7 @@ def _build_closing_shift(opening_shift, doctype):
                             "account_head": t.account_head,
                             "rate": t.rate,
                             "amount": get_base_value(
-                                t, "tax_amount", "base_tax_amount", d.get("conversion_rate")
+                                t, "tax_amount_after_discount_amount", "base_tax_amount_after_discount_amount", d.get("conversion_rate")
                             ),
                         }
                     )
@@ -454,11 +453,8 @@ def _blind_closing_doc(submitted, pos_profile):
             row.closing_amount = flt(row.get("expected_amount"))
             continue
         value = counted.get(key)
-        if value in (None, ""):
-            frappe.throw(
-                _("Enter the counted amount for {0} ({1}).").format(row.mode_of_payment, key[1]),
-                title=_("Counted amount missing"),
-            )
+        # an empty box means nothing counted (operator, 10 Dec 2026): saved as 0, so a
+        # forgotten amount shows as a difference to managers
         row.closing_amount_in_currency = flt(value)
         row.closing_amount = flt(value)
 

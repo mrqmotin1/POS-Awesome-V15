@@ -173,7 +173,7 @@ class TestBlindClosing(unittest.TestCase):
         self.assertEqual(rows["Tabby"].expected_amount, 0)
         self.assertEqual(rows["Tabby"].closing_amount_in_currency, 0)
 
-    def test_blind_submit_refuses_a_missing_count(self, *_):
+    def test_blind_submit_treats_an_empty_box_as_zero(self, *_):
         submitted = {
             "pos_opening_shift": "POS-OPEN-1",
             "payment_reconciliation": [
@@ -182,8 +182,21 @@ class TestBlindClosing(unittest.TestCase):
             ],
         }
         with patch(f"{CREATION}.frappe", make_frappe()):
-            with self.assertRaises(ValueError):
-                creation._blind_closing_doc(submitted, "Counter - 1")
+            doc = creation._blind_closing_doc(submitted, "Counter - 1")
+        rows = {r.mode_of_payment: r for r in doc.tables["payment_reconciliation"]}
+        self.assertEqual(rows["Card"].closing_amount_in_currency, 0)
+        self.assertAlmostEqual(rows["Card"].expected_amount, 49.97)  # shows as a 49.97 shortage
+        self.assertEqual(rows["Tabby"].closing_amount_in_currency, 0)  # not sent at all
+
+    def test_closing_vat_is_after_the_bill_discount(self, *_):
+        sale = AttrDict(CARD_SALE, taxes=[AttrDict(account_head="VAT 5%", rate=5, tax_amount=2.86, base_tax_amount=2.86,
+                                                   tax_amount_after_discount_amount=2.78,
+                                                   base_tax_amount_after_discount_amount=2.78)])
+        with patch(f"{CREATION}.get_pos_invoices", return_value=[sale]), patch(
+            f"{CREATION}.frappe", make_frappe(blind_switch=0)
+        ):
+            shift = creation.make_closing_shift_from_opening(json.dumps(OPENING))["closing_shift"]
+        self.assertEqual([round(t.amount, 2) for t in shift.tables["taxes"]], [2.78])
 
     def test_submit_routes_blind_closings_to_the_server_rebuild(self, *_):
         doc = MagicMock()
