@@ -6,6 +6,7 @@ import {
 	checkDbHealth,
 } from "./offline/index";
 import nunjucks from "nunjucks";
+import { sanitizePrintHtml } from "./posapp/utils/sanitizePrintHtml";
 
 declare const frappe: any;
 
@@ -363,32 +364,53 @@ async function defaultOfflineHTML(invoice: any, terms = "") {
 </html>`; 
 }
 
-async function enrichItemsWithBarcodes(items: any[]) {
+// The item cache lives in item_catalog_rows (per-profile catalog generations); the
+// legacy "items" table is only a fallback. Barcodes are item-global, so any row works.
+const BARCODE_SOURCE_TABLES = ["item_catalog_rows", "items"];
+
+const hasItemBarcodeRows = (row: any) =>
+	Array.isArray(row?.item_barcode) && row.item_barcode.some((entry: any) => entry?.barcode);
+
+export async function enrichItemsWithBarcodes(items: any[]) {
 	if (!items || !items.length) return;
+	const itemCodes = items
+		.filter((it: any) => !(it?.barcode || hasItemBarcodeRows(it)))
+		.map((it: any) => it?.item_code)
+		.filter(Boolean);
+	if (!itemCodes.length) return;
 	try {
 		await checkDbHealth();
 		if (!db.isOpen()) await db.open();
-		const itemCodes = items.map((it: any) => it.item_code).filter(Boolean);
-		if (!itemCodes.length) return;
-		const storedItems: any[] = await db.table("items").where("item_code").anyOf(itemCodes).toArray();
-		const map = new Map(storedItems.map((it: any) => [it.item_code, it]));
-		items.forEach((item: any) => {
-			const hasBarcode = item.barcode || (Array.isArray(item.item_barcode) && item.item_barcode.length);
-			if (!hasBarcode) {
-				const stored = map.get(item.item_code);
-				if (stored) {
-					if (Array.isArray(stored.item_barcode) && stored.item_barcode.length) {
-						item.item_barcode = stored.item_barcode;
-					}
-					if (!item.barcode && Array.isArray(stored.barcodes) && stored.barcodes.length) {
-						item.barcode = stored.barcodes[0];
-					}
-				}
-			}
-		});
 	} catch (e) {
 		console.error("Failed to enrich items with barcodes", e);
+		return;
 	}
+
+	const byCode = new Map<string, any>();
+	for (const tableName of BARCODE_SOURCE_TABLES) {
+		try {
+			const rows: any[] = await db.table(tableName).where("item_code").anyOf(itemCodes).toArray();
+			rows.forEach((row: any) => {
+				const current = byCode.get(row?.item_code);
+				if (!current || (!hasItemBarcodeRows(current) && hasItemBarcodeRows(row))) {
+					byCode.set(row.item_code, row);
+				}
+			});
+		} catch (e) {
+			console.warn(`Failed to read barcodes from ${tableName}`, e);
+		}
+	}
+
+	items.forEach((item: any) => {
+		if (item?.barcode || hasItemBarcodeRows(item)) return;
+		const stored = byCode.get(item?.item_code);
+		if (!stored) return;
+		if (hasItemBarcodeRows(stored)) {
+			item.item_barcode = stored.item_barcode;
+		} else if (Array.isArray(stored.barcodes) && stored.barcodes.length) {
+			item.barcode = stored.barcodes[0];
+		}
+	});
 }
 
 export default async function renderOfflineInvoiceHTML(invoice: any) {
@@ -419,11 +441,15 @@ export default async function renderOfflineInvoiceHTML(invoice: any) {
 		console.warn(
 			"No offline print template cached; using fallback template",
 		);
-		return defaultOfflineHTML(doc, doc.terms_and_conditions);
+		// defaultOfflineHTML is async (Monday fork); without await the Promise is
+		// stringified to "[object Promise]" by sanitizePrintHtml.
+		return sanitizePrintHtml(
+			await defaultOfflineHTML(doc, doc.terms_and_conditions),
+		);
 	}
 
 	try {
-		const env = nunjucks.configure({ autoescape: false });
+		const env = nunjucks.configure({ autoescape: true });
 		env.addFilter("format_currency", (value: unknown, currency: string) => {
 			const number =
 				typeof value === "number" ? value : parseFloat(String(value));
@@ -454,9 +480,11 @@ export default async function renderOfflineInvoiceHTML(invoice: any) {
 				get_list: () => [],
 			},
 		};
-		return env.renderString(template, context);
+		return sanitizePrintHtml(env.renderString(template, context));
 	} catch (e) {
 		console.error("Failed to render offline invoice", e);
-		return defaultOfflineHTML(doc, doc.terms_and_conditions);
+		return sanitizePrintHtml(
+			await defaultOfflineHTML(doc, doc.terms_and_conditions),
+		);
 	}
 }

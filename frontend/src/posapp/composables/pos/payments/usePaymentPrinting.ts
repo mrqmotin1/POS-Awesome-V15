@@ -1,14 +1,25 @@
 import { unref, type Ref } from "vue";
 import renderOfflineInvoiceHTML from "../../../../offline_print_template";
+import renderOfflineInvoiceRaw from "../../../../offline_raw_print_template";
+import { printHtmlViaQz } from "../../../services/qzTray";
 import {
 	appendDebugPrintParam,
 	isDebugPrintEnabled,
 	silentPrint,
 	watchPrintWindow,
 } from "../../../plugins/print";
-import { printDocumentViaQz } from "../../../services/qzTray";
+import {
+	confirmDocumentPrintFallback,
+	printDocumentViaConfiguredQz,
+	shouldUseConfiguredQzDocumentPrinting,
+	shouldUseRawDocumentPrinting,
+} from "../../../services/documentPrint";
 import { isOffline } from "../../../../offline/index";
 import { resolvePaymentPrintDoctype } from "../../../utils/paymentPrintDoctype";
+import {
+	isExchangeReceiptDocument,
+	printExchangeReceipt,
+} from "../../../services/exchangeReceiptPrint";
 
 declare const frappe: any;
 
@@ -21,6 +32,14 @@ export interface PaymentPrintingOptions {
 
 export function usePaymentPrinting(options: PaymentPrintingOptions) {
 	const { invoiceDoc, posProfile, invoiceType, printFormat } = options;
+
+	const resolveDocumentName = (value: any) => {
+		if (value === null || value === undefined) {
+			return "";
+		}
+		const name = String(value).trim();
+		return name && name !== "undefined" && name !== "null" ? name : "";
+	};
 
 	const resolvePrintContext = (input: { doc?: any; doctype?: string } = {}) => {
 		const doc = input.doc || unref(invoiceDoc);
@@ -70,8 +89,39 @@ export function usePaymentPrinting(options: PaymentPrintingOptions) {
 		}
 	};
 
+	// "Use QZ Tray for Silent Print" (server raw print format via QZ) — not the generic
+	// posa_raw_printing builder, which keeps its own offline handling below.
+	const shouldPrintOfflineViaQz = (profile: any) =>
+		Boolean(profile) &&
+		shouldUseConfiguredQzDocumentPrinting(profile) &&
+		!shouldUseRawDocumentPrinting(profile);
+
+	/**
+	 * Offline equivalent of printDocumentViaQz: same QZ call, encoding and POS Profile
+	 * printer; only the ESC/POS comes from the browser port of the raw print format.
+	 * Offline the server cannot sign the QZ request, so QZ Tray asks the cashier to Allow.
+	 * Returns true when done (printed, or the cashier declined the browser fallback).
+	 */
+	const printOfflineViaQz = async (invoice: any, profile: any) => {
+		try {
+			const raw = await renderOfflineInvoiceRaw(invoice);
+			await printHtmlViaQz(raw, {
+				printerName: profile?.custom_pos_printer || undefined,
+				encoding: "ISO-8859-1",
+			});
+			return true;
+		} catch (error) {
+			console.warn("Offline QZ Tray print failed", error);
+			return !confirmDocumentPrintFallback(error, { raw: true });
+		}
+	};
+
 	const printOfflineInvoice = async (invoice: any) => {
 		if (!invoice) return;
+		const profile = unref(posProfile);
+		if (shouldPrintOfflineViaQz(profile) && (await printOfflineViaQz(invoice, profile))) {
+			return;
+		}
 		const html = await renderOfflineInvoiceHTML(invoice);
 		const win = window.open("", "_blank");
 		if (!win) {
@@ -90,9 +140,19 @@ export function usePaymentPrinting(options: PaymentPrintingOptions) {
 		}, 1000);
 	};
 
-	const loadPrintPage = async (input: { doc?: any; doctype?: string } = {}) => {
+	const loadPrintPage = async (input: { doc?: any; doctype?: string; name?: string } = {}) => {
 		const { doc, profile, doctype, print_format, letter_head } = resolvePrintContext(input);
+		if (isExchangeReceiptDocument(doc)) {
+			await printExchangeReceipt(doc, profile);
+			return;
+		}
 		const debugPrint = isDebugPrintEnabled();
+		const offline = isOffline();
+		const docname = resolveDocumentName(input.name || doc?.name);
+
+		if (!docname && !offline) {
+			throw new Error("Cannot print document without a submitted document name");
+		}
 
 		// Keep printview auto-trigger disabled; watchPrintWindow/silentPrint owns
 		// the single browser print call so submit-and-print does not prompt twice.
@@ -101,10 +161,10 @@ export function usePaymentPrinting(options: PaymentPrintingOptions) {
 			"/printview?doctype=" +
 			encodeURIComponent(doctype) +
 			"&name=" +
-			doc.name +
+			encodeURIComponent(docname) +
 			"&trigger_print=0" +
 			"&format=" +
-			print_format +
+			encodeURIComponent(print_format || "Standard") +
 			"&no_letterhead=" +
 			letter_head;
 
@@ -121,8 +181,11 @@ export function usePaymentPrinting(options: PaymentPrintingOptions) {
 			},
 		};
 
-		if (profile.posa_open_print_in_new_tab) {
-			if (isOffline()) {
+		const useRawPrint = shouldUseRawDocumentPrinting(profile);
+		const useConfiguredQzPrint = shouldUseConfiguredQzDocumentPrinting(profile);
+
+		if (profile.posa_open_print_in_new_tab && !useRawPrint) {
+			if (offline) {
 				openOfflineInvoicePreview(doc, {
 					debugPrint,
 					printFormatStr: print_format,
@@ -134,10 +197,10 @@ export function usePaymentPrinting(options: PaymentPrintingOptions) {
 				"/printview?doctype=" +
 				encodeURIComponent(doctype) +
 				"&name=" +
-				doc.name +
+				encodeURIComponent(docname) +
 				"&trigger_print=0" +
 				"&format=" +
-				print_format;
+				encodeURIComponent(print_format || "Standard");
 
 			if (profile.letter_head) {
 				newTabUrl +=
@@ -159,12 +222,14 @@ export function usePaymentPrinting(options: PaymentPrintingOptions) {
 			return;
 		}
 
-		if (profile.posa_silent_print) {
-			if (!isOffline()) {
+		if (useConfiguredQzPrint) {
+			if (!offline) {
 				try {
-					await printDocumentViaQz({
+					await printDocumentViaConfiguredQz({
 						doctype,
-						name: doc.name,
+						name: docname,
+						doc,
+						profile,
 						printFormat: print_format || "Standard",
 						letterhead: profile.letter_head || null,
 						noLetterhead: letter_head,
@@ -173,8 +238,22 @@ export function usePaymentPrinting(options: PaymentPrintingOptions) {
 					});
 					return;
 				} catch (error) {
-					console.warn("QZ Tray print failed, falling back to browser print", error);
+					console.warn("QZ Tray print failed", error);
+					if (confirmDocumentPrintFallback(error, { raw: useRawPrint })) {
+						silentPrint(url, printOptions);
+					}
+					return;
 				}
+			}
+			if (useRawPrint) {
+				const offlineError = new Error("Raw printing is not available while the POS is offline.");
+				if (confirmDocumentPrintFallback(offlineError, { raw: true, offline: true })) {
+					silentPrint(url, printOptions);
+				}
+				return;
+			}
+			if (offline && (await printOfflineViaQz(doc, profile))) {
+				return;
 			}
 			silentPrint(url, printOptions);
 		} else {

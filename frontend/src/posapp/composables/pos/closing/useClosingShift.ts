@@ -1,4 +1,5 @@
 import { ref } from "vue";
+import { useToastStore } from "../../../stores/toastStore.js";
 
 declare const frappe: any;
 
@@ -213,6 +214,7 @@ export function useClosingShift(eventBus: any) {
 			loyalty_redemption: normalizeLoyaltyRedemption(
 				payload.loyalty_redemption,
 			),
+			customer_credit_redeemed: normalizeCredit(payload.customer_credit_redeemed),
 			cash_expected: {
 				mode_of_payment: payload.cash_expected?.mode_of_payment || "",
 				company_currency_total: toNumber(
@@ -268,10 +270,25 @@ export function useClosingShift(eventBus: any) {
 			dialog_data.value.payment_reconciliation ||
 			dialog_data.value.payments ||
 			[];
+		if (dialog_data.value.blind_closing) {
+			// Blind closing: an empty box means nothing counted (0). A forgotten amount
+			// still shows as a difference in the closing record for managers.
+			payments.forEach((p: any) => {
+				if (isNaN(parseFloat(p.closing_amount_in_currency ?? p.closing_amount))) {
+					p.closing_amount_in_currency = 0;
+					p.closing_amount = 0;
+				}
+			});
+		}
 		const invalid = payments.some((p: any) =>
-			isNaN(parseFloat(p.closing_amount)),
+			isNaN(parseFloat(p.closing_amount_in_currency ?? p.closing_amount)),
 		);
 		if (invalid) {
+			const __ = (window as any).__ || ((t: string) => t);
+			useToastStore().show({
+				title: __("Enter the counted amount for every payment method"),
+				color: "warning",
+			});
 			return false;
 		}
 		if (eventBus) {

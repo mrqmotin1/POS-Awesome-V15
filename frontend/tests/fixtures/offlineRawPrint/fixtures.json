@@ -1,0 +1,208 @@
+{
+	"company": {
+		"name": "Monday Test Trading LLC",
+		"registration_details": "Shop 12, Al Qusais\nDubai, UAE",
+		"phone_no": "+971 4 123 4567",
+		"tax_id": "100123456700003"
+	},
+	"company_minimal": {
+		"name": "Minimal Co",
+		"registration_details": null,
+		"phone_no": null,
+		"tax_id": null
+	},
+	"users": {
+		"cashier1@example.com": "Aisha",
+		"cashier2@example.com": "Rahim"
+	},
+	"cases": {
+		"sale_with_discount_cash_card_change": {
+			"company_key": "company",
+			"doc": {
+				"name": "ACC-PSINV-2026-00042",
+				"company": "Monday Test Trading LLC",
+				"posting_date": "2026-11-19",
+				"posting_time": "16:22:10.123456",
+				"owner": "cashier1@example.com",
+				"posa_cashier": null,
+				"pos_profile": "Counter - 1",
+				"selling_price_list": "Standard Selling",
+				"is_return": 0,
+				"custom_total_items_discount": 10,
+				"discount_amount": 5,
+				"net_total": 1175.71,
+				"total_taxes_and_charges": 58.79,
+				"grand_total": 1234.5,
+				"total_qty": 4,
+				"items": [
+					{
+						"item_code": "ITM-LONG",
+						"item_name": "Men's Premium Cotton Formal Shirt Long Sleeve",
+						"uom": "Nos",
+						"qty": 1,
+						"rate": 990,
+						"price_list_rate": 1000,
+						"barcode": "6291234567890",
+						"item_barcode": []
+					},
+					{
+						"item_code": "ITM-SOCKS",
+						"item_name": "Socks\r\nPack of 3 ",
+						"uom": "Nos",
+						"qty": 2,
+						"rate": 45.5,
+						"price_list_rate": 45.5,
+						"barcode": null,
+						"item_barcode": [{"barcode": "6290000000011"}]
+					},
+					{
+						"item_code": "ITM-CAP",
+						"item_name": "Cap",
+						"uom": "Nos",
+						"qty": 1,
+						"rate": 158.5,
+						"price_list_rate": null,
+						"barcode": null,
+						"item_barcode": []
+					}
+				],
+				"payments": [
+					{"mode_of_payment": "Cash", "amount": 1000},
+					{"mode_of_payment": "Credit Card", "amount": 300},
+					{"mode_of_payment": "Customer Credit", "amount": 0}
+				]
+			}
+		},
+		"return_invoice": {
+			"company_key": "company",
+			"doc": {
+				"name": "ACC-PSINV-RET-2026-00007",
+				"company": "Monday Test Trading LLC",
+				"posting_date": "2026-11-20",
+				"posting_time": "09:05:00",
+				"owner": "cashier1@example.com",
+				"posa_cashier": "cashier2@example.com",
+				"pos_profile": "Counter - 1",
+				"selling_price_list": "Standard Selling",
+				"is_return": 1,
+				"custom_total_items_discount": -4.5,
+				"discount_amount": 0,
+				"net_total": -95.71,
+				"total_taxes_and_charges": -4.79,
+				"grand_total": -100.5,
+				"total_qty": -1,
+				"items": [
+					{
+						"item_code": "ITM-TEE",
+						"item_name": "Graphic Tee",
+						"uom": "Nos",
+						"qty": -1,
+						"rate": -100.5,
+						"price_list_rate": 105,
+						"barcode": "123",
+						"item_barcode": []
+					}
+				],
+				"payments": [
+					{"mode_of_payment": "Cash", "amount": -100.5}
+				]
+			}
+		},
+		"offline_no_name_customer_credit": {
+			"company_key": "company_minimal",
+			"doc": {
+				"name": null,
+				"posa_client_request_id": "inv-mf3k2a1b-9f8e7d6c5b4a39281706f5e4d3c2b1a0",
+				"company": "Minimal Co",
+				"posting_date": "2026-11-20",
+				"posting_time": "18:00:59.5",
+				"owner": "cashier2@example.com",
+				"posa_cashier": "unknown@example.com",
+				"pos_profile": null,
+				"selling_price_list": "Standard Selling",
+				"is_return": 0,
+				"custom_total_items_discount": null,
+				"discount_amount": null,
+				"net_total": 12345.68,
+				"total_taxes_and_charges": 617.28,
+				"grand_total": 12962.96,
+				"total_qty": 3,
+				"items": [
+					{
+						"item_code": "ITM-TIE",
+						"item_name": "Exactly twenty six chars!!",
+						"uom": "Nos",
+						"qty": 2.5,
+						"rate": 1.125,
+						"price_list_rate": 1.125,
+						"barcode": null,
+						"item_barcode": []
+					},
+					{
+						"item_code": "ITM-BIG",
+						"item_name": "Sofa",
+						"uom": "Nos",
+						"qty": 1,
+						"rate": 12340.0,
+						"price_list_rate": 12340.0,
+						"barcode": null,
+						"item_barcode": []
+					}
+				],
+				"payments": [
+					{"mode_of_payment": "Customer Credit", "amount": 12962.96}
+				]
+			}
+		},
+		"offline_morning_missing_server_fields": {
+			"company_key": "company",
+			"server_fields": {
+				"owner": "cashier1@example.com",
+				"total_qty": 3,
+				"custom_total_items_discount": 3.75
+			},
+			"doc": {
+				"name": null,
+				"posa_client_request_id": "inv-mf3k2a1b-00000000000000000000000012ab34cd",
+				"company": "Monday Test Trading LLC",
+				"posting_date": "2026-11-21",
+				"posting_time": "09:05:07.25",
+				"pos_profile": "Counter - 1",
+				"selling_price_list": "Standard Selling",
+				"is_return": 0,
+				"discount_amount": 0,
+				"net_total": 57.38,
+				"total_taxes_and_charges": 2.87,
+				"grand_total": 60.25,
+				"items": [
+					{
+						"item_code": "ITM-PEN",
+						"item_name": "  Gel Pen Blue  ",
+						"uom": "Nos",
+						"qty": 2,
+						"rate": 18.75,
+						"discount_amount": 1.25,
+						"price_list_rate": 20,
+						"barcode": null,
+						"item_barcode": [{"barcode": "6290000000099"}, {"barcode": "6290000000100"}]
+					},
+					{
+						"item_code": "ITM-NOTE",
+						"item_name": "Notebook A5",
+						"uom": "Nos",
+						"qty": 1,
+						"rate": 22.75,
+						"discount_amount": 1.25,
+						"price_list_rate": 24,
+						"barcode": "NB-A5",
+						"item_barcode": []
+					}
+				],
+				"payments": [
+					{"mode_of_payment": "Cash", "amount": 50},
+					{"mode_of_payment": "Card", "amount": 20}
+				]
+			}
+		}
+	}
+}

@@ -24,32 +24,8 @@ CLOSING_RAW_TEMPLATE = r"""{%- set company = frappe.get_doc("Company", doc.compa
     | selectattr("mode_of_payment", "equalto", "Cash")
     | list -%}
 
-{%- set card_sales = doc.payment_reconciliation
-    | selectattr("mode_of_payment", "equalto", "Card")
-    | list -%}
-
-{%- set cash_total =
-    ((cash_sales or []) | sum(attribute='expected_amount') | default(0.0))
-    -
-    ((cash_sales or []) | sum(attribute='opening_amount') | default(0.0))
--%}
-
-{%- set card_total =
-    ((card_sales or []) | sum(attribute='expected_amount') | default(0.0))
-    -
-    ((card_sales or []) | sum(attribute='opening_amount') | default(0.0))
--%}
-
 {%- set opening_amount =
     ((cash_sales or []) | sum(attribute='opening_amount') | default(0.0))
--%}
-
-{%- set total_credit_sales =
-    (
-        doc.grand_total
-        -
-        (cash_total + card_total)
-    ) | abs | round(2)
 -%}
 
 {%- set total_bills = doc.pos_transactions | length -%}
@@ -79,9 +55,15 @@ User         : {{ doc.user }}
 Opening Balance  : {{ "%0.2f"|format(opening_amount) }}
 {{ BOLD_ON }}SALES{{ BOLD_OFF }}
 {{ LINE }}
-Cash Sales       : {{ "%0.2f"|format(cash_total) }}
-Card Sales       : {{ "%0.2f"|format(card_total) }}
-Credit Sales     : {{ "%0.2f"|format(total_credit_sales) }}
+{% for line in sales.methods -%}
+{{ "%-17s"|format(line.label) }}: {{ "%0.2f"|format(line.amount) }}
+{% endfor -%}
+{% if sales.store_credit -%}
+Exchange Credit  : {{ "%0.2f"|format(sales.store_credit) }}
+{% endif -%}
+{% if sales.credit is not none -%}
+Credit Sales     : {{ "%0.2f"|format(sales.credit) }}
+{% endif -%}
 Total Sales      : {{ "%0.2f"|format(doc.grand_total) }}
 Total Bills      : {{ total_bills }}
 Average Bill     : {{ "%0.2f"|format(doc.grand_total / total_bills if total_bills else 0) }}
@@ -94,14 +76,40 @@ TOTAL RETURNS    : {{ "%0.2f"|format((doc.cash_returns + doc.card_returns)|abs) 
 
 {{ BOLD_ON }}NET CASH BALANCE{{ BOLD_OFF }}
 {{ LINE }}
+{% if sales.other_cash -%}
+Other Cash In/Out: {{ "%0.2f"|format(sales.other_cash) }}
+{% endif -%}
 Net Cash Balance : {{ "%0.2f"|format(total_cash) }}
 Cash Count       : {{ "%0.2f"|format(total_cash_count) }}
 Over Cash        : {{ "%0.2f"|format(total_cash_count - total_cash) }}
 {{ LF }}{{ LF }}{{ LF }}{{ LF }}{{ CUT }}"""
 
 
+def get_sales_summary(doc):
+    """Sales per payment method, from the app that provides the hook `pos_closing_sales_summary`.
+
+    Returns `methods` (rows with label and amount), `store_credit`, `credit` and `other_cash`.
+    Without such an app: the expected amounts of every payment method. Credit can't be told
+    from those, so its line is left out.
+    """
+    hook = frappe.get_hooks("pos_closing_sales_summary")
+    if hook:
+        return frappe.get_attr(hook[-1])(doc)
+
+    methods = {}
+    for row in doc.payment_reconciliation:
+        amount = (row.expected_amount or 0) - (row.opening_amount or 0)
+        methods[row.mode_of_payment] = methods.get(row.mode_of_payment, 0) + amount
+    return frappe._dict(
+        methods=[frappe._dict(label=mode, amount=amount) for mode, amount in methods.items()],
+        store_credit=0,
+        credit=None,
+        other_cash=0,
+    )
+
+
 @frappe.whitelist()
 def get_closing_shift_escpos(name):
     """Render the raw ESC/POS receipt string for a POS Closing Shift."""
     doc = frappe.get_doc("POS Closing Shift", name)
-    return frappe.render_template(CLOSING_RAW_TEMPLATE, {"doc": doc})
+    return frappe.render_template(CLOSING_RAW_TEMPLATE, {"doc": doc, "sales": get_sales_summary(doc)})

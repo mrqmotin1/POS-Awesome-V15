@@ -1,6 +1,7 @@
 import qz from "qz-tray";
 import { ref } from "vue";
 import { useUIStore } from "../stores/uiStore";
+import { signOffline } from "./qzOfflineSigner";
 
 declare const frappe: any;
 
@@ -10,6 +11,7 @@ export interface QzPrintHtmlOptions {
 	printerName?: string;
 	widthMm?: number;
 	orientation?: "portrait" | "landscape";
+	encoding?: string;
 }
 
 export interface QzPrintDocumentOptions extends QzPrintHtmlOptions {
@@ -23,6 +25,8 @@ export interface QzPrintDocumentOptions extends QzPrintHtmlOptions {
 
 const PRINTER_STORAGE_KEY = "posa_qz_printer_name";
 const CERT_READY_STORAGE_KEY = "posa_qz_cert_ready";
+// Public certificate PEM, kept so QZ can connect after the POS reloads while offline.
+const CERT_PEM_STORAGE_KEY = "posa_qz_certificate";
 const MANUAL_DISCONNECT_STORAGE_KEY = "posa_qz_manual_disconnect";
 const DEFAULT_PRINT_FORMAT = "Standard";
 const PROFILE_PRINTER_FIELD = "posa_qz_printer_name";
@@ -36,10 +40,15 @@ export const qzCertReady = ref(loadCertReady());
 export const qzReconnectPaused = ref(loadReconnectPaused());
 
 let securityInitialized = false;
-let cachedCertificate: string | null = null;
+let cachedCertificate: string | null = loadCachedCertificate();
 let certificateProvided = false;
 let connectPromise: Promise<boolean> | null = null;
 let certificateChecked = false;
+
+function translate(text: string) {
+	const translator = (globalThis as any).__ || (globalThis as any).frappe?._;
+	return typeof translator === "function" ? translator(text) : text;
+}
 
 function extractMessage<T>(value: any): T {
 	if (value && typeof value === "object" && "message" in value) {
@@ -164,58 +173,103 @@ export function resolveProfilePrinterName(profilePrinterName: string | undefined
 	return resolvePreferredPrinter(printers);
 }
 
+function loadCachedCertificate(): string | null {
+	try {
+		return localStorage.getItem(CERT_PEM_STORAGE_KEY) || null;
+	} catch {
+		return null;
+	}
+}
+
+function rememberCertificate(certificate: string) {
+	cachedCertificate = certificate;
+	try {
+		localStorage.setItem(CERT_PEM_STORAGE_KEY, certificate);
+	} catch {
+		// ignore storage errors; the in-memory copy still works for this session
+	}
+}
+
+/** Server signing cannot work: browser offline or the POS marked the server down. */
+function serverUnreachable() {
+	if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
+	return typeof window !== "undefined" && (window as any).serverOnline === false;
+}
+
 function setupSecurity() {
 	if (securityInitialized) return;
 	securityInitialized = true;
 
 	qz.security.setCertificatePromise((resolve) => {
-		if (cachedCertificate) {
-			certificateProvided = true;
-			resolve(cachedCertificate);
+		const useStoredCertificate = () => {
+			certificateProvided = Boolean(cachedCertificate);
+			if (!cachedCertificate) qzCertStatus.value = "untrusted";
+			resolve(cachedCertificate || undefined);
+		};
+
+		// The stored copy is only for offline reconnects; online always take the
+		// server's current certificate so a regenerated one replaces the old copy.
+		if (serverUnreachable()) {
+			useStoredCertificate();
 			return;
 		}
 
 		callServer<string>("posawesome.posawesome.api.qz.get_certificate")
 			.then((certificate) => {
 				if (certificate) {
-					cachedCertificate = certificate;
+					rememberCertificate(certificate);
 					certificateProvided = true;
 					qzCertReady.value = true;
 					saveCertReady(true);
+					resolve(certificate);
 				} else {
 					certificateProvided = false;
 					qzCertStatus.value = "untrusted";
+					resolve(undefined);
 				}
-				resolve(certificate || undefined);
 			})
 			.catch((error) => {
 				console.warn("Unable to fetch QZ certificate", error);
-				certificateProvided = false;
-				qzCertStatus.value = "untrusted";
-				resolve(undefined);
+				useStoredCertificate();
 			});
 	});
 
 	qz.security.setSignatureAlgorithm("SHA512");
 	qz.security.setSignaturePromise((toSign) => {
 		return (resolve) => {
+			const accept = (signature: string | null | undefined) => {
+				if (signature && certificateProvided) {
+					qzCertStatus.value = "trusted";
+					qzCertReady.value = true;
+					saveCertReady(true);
+				} else {
+					qzCertStatus.value = "untrusted";
+				}
+				resolve(signature || undefined);
+			};
+
+			// Offline: sign on this terminal with the key stored by qzOfflineSigner.
+			// Without a stored key the request goes unsigned and QZ asks to Allow.
+			const signLocally = () =>
+				signOffline(toSign)
+					.then(accept)
+					.catch((error) => {
+						console.warn("Unable to sign QZ payload offline", error);
+						accept(undefined);
+					});
+
+			if (serverUnreachable()) {
+				void signLocally();
+				return;
+			}
+
 			callServer<string>("posawesome.posawesome.api.qz.sign_message", {
 				message: toSign,
 			})
-				.then((signature) => {
-					if (signature && certificateProvided) {
-						qzCertStatus.value = "trusted";
-						qzCertReady.value = true;
-						saveCertReady(true);
-					} else {
-						qzCertStatus.value = "untrusted";
-					}
-					resolve(signature || undefined);
-				})
+				.then((signature) => (signature ? accept(signature) : signLocally()))
 				.catch((error) => {
-					console.warn("Unable to sign QZ payload", error);
-					qzCertStatus.value = "untrusted";
-					resolve(undefined);
+					console.warn("Unable to sign QZ payload on the server", error);
+					return signLocally();
 				});
 		};
 	});
@@ -363,7 +417,7 @@ export async function checkQzCertificateOnce() {
 	try {
 		const certificate = await callServer<string>("posawesome.posawesome.api.qz.get_certificate");
 		if (certificate) {
-			cachedCertificate = certificate;
+			rememberCertificate(certificate);
 			qzCertReady.value = true;
 			saveCertReady(true);
 		}
@@ -391,7 +445,7 @@ export async function getQzCertificateDownload() {
 		"posawesome.posawesome.api.qz.get_certificate_download",
 	);
 	if (!result?.pem) {
-		throw new Error("QZ certificate is not available.");
+		throw new Error(translate("QZ certificate is not available."));
 	}
 	qzCertReady.value = true;
 	saveCertReady(true);
@@ -405,38 +459,15 @@ export function getQzCertificateFilename(company?: string | null) {
 
 export async function printHtmlViaQz(html: string, options: QzPrintHtmlOptions = {}) {
 	if (!html) {
-		throw new Error("Nothing to print.");
+		throw new Error(translate("Nothing to print."));
 	}
 
-	if (!qz.websocket.isActive()) {
-		const connected = await connectQzTray();
-		if (!connected) {
-			if (qzReconnectPaused.value) {
-				throw new Error("QZ Tray is manually disconnected. Press Connect to enable it again.");
-			}
-			throw new Error("QZ Tray is not available.");
-		}
-	}
+	const printer = await ensureQzPrinterReady(options.printerName);
 
-	let printer =
-		options.printerName ||
-		selectedQzPrinter.value ||
-		getSavedPrinterName() ||
-		getProfileDefaultPrinterName();
-	if (!printer) {
-		const printers = await findQzPrinters();
-		const firstPrinter = printers[0];
-		if (firstPrinter) {
-			printer = firstPrinter;
-			setResolvedQzPrinter(firstPrinter);
-		}
-	}
-
-	if (!printer) {
-		throw new Error("No QZ printer selected.");
-	}
-
-	const config = qz.configs.create(printer, { forceRaw: true });
+	const config = qz.configs.create(printer, {
+		forceRaw: true,
+		...(options.encoding ? { encoding: options.encoding } : {}),
+	});
 
 	const data = [
 		// ESC/POS drawer-kick pulse (DLE DC4 fn=1, drawer pin 2) — opens the cash drawer
@@ -460,45 +491,56 @@ export async function printHtmlViaQz(html: string, options: QzPrintHtmlOptions =
 }
 
 export async function sendRawToQz(data: string, printerName?: string) {
-  if (!qz.websocket.isActive()) {
-    const connected = await connectQzTray();
-    if (!connected) {
-      if (qzReconnectPaused.value) {
-        throw new Error("QZ Tray is manually disconnected. Press Connect to enable it again.");
-      }
-      throw new Error("QZ Tray is not available.");
-    }
-  }
+	const printer = await ensureQzPrinterReady(printerName);
 
-  let printer = printerName || selectedQzPrinter.value || getSavedPrinterName() || getProfileDefaultPrinterName();
-  if (!printer) {
-    const printers = await findQzPrinters();
-    if (printers[0]) {
-      printer = printers[0];
-      setResolvedQzPrinter(printers[0]);
-    }
-  }
+	const config = qz.configs.create(printer);
+	const printData = [
+		{
+			type: "raw",
+			format: "command",
+			flavor: "plain",
+			data: data,
+		},
+	];
 
-  if (!printer) {
-    throw new Error("No QZ printer selected.");
-  }
+	await qz.print(config, printData);
+}
 
-  const config = qz.configs.create(printer);
-  const printData = [
-    {
-      type: "raw",
-      format: "command",
-      flavor: "plain",
-      data: data,
-    },
-  ];
+async function ensureQzPrinterReady(printerName?: string) {
+	if (!qz.websocket.isActive()) {
+		const connected = await connectQzTray();
+		if (!connected) {
+			if (qzReconnectPaused.value) {
+				throw new Error(translate("QZ Tray is manually disconnected. Press Connect to enable it again."));
+			}
+			throw new Error(translate("QZ Tray is not available."));
+		}
+	}
 
-  await qz.print(config, printData);
+	// Our fork: the printer chosen in this session wins over saved/profile defaults.
+	let printer =
+		printerName ||
+		selectedQzPrinter.value ||
+		getSavedPrinterName() ||
+		getProfileDefaultPrinterName();
+	if (!printer) {
+		const printers = await findQzPrinters();
+		if (printers[0]) {
+			printer = printers[0];
+			setResolvedQzPrinter(printers[0]);
+		}
+	}
+
+	if (!printer) {
+		throw new Error(translate("No QZ printer selected."));
+	}
+
+	return printer;
 }
 
 export async function printDocumentViaQz(options: QzPrintDocumentOptions) {
 	if (!options?.doctype || !options?.name) {
-		throw new Error("Invalid print document details.");
+		throw new Error(translate("Invalid print document details."));
 	}
 
 	const printFormat = options.printFormat || DEFAULT_PRINT_FORMAT;
@@ -520,9 +562,12 @@ export async function printDocumentViaQz(options: QzPrintDocumentOptions) {
 	const style = response?.style || response?.message?.style || "";
 
 	if (!html) {
-		throw new Error("Unable to load print HTML from server.");
+		throw new Error(translate("Unable to load print HTML from server."));
 	}
 
-	await printHtmlViaQz(html, options);
+	// Raw print formats can embed ESC/POS raster images (e.g. Bangla via
+	// mondayposhyper bn_line); ISO-8859-1 sends each char as one byte instead
+	// of re-encoding bytes >= 0x80 as UTF-8.
+	await printHtmlViaQz(html, { ...options, encoding: "ISO-8859-1" });
 	console.log("Document print job sent to QZ Tray", options, printFormat);
 }

@@ -33,6 +33,7 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 import type { POSProfile } from "../types/models";
+import { prepareOfflinePrinting } from "../../offline/prepareOfflinePrinting";
 
 export const useUIStore = defineStore("ui", () => {
   // Loading Overlay State
@@ -177,15 +178,21 @@ export const useUIStore = defineStore("ui", () => {
   }
 
   function setRegisterData(data: { pos_profile?: POSProfile; stock_settings?: any; company?: any; pos_opening_shift?: any }) {
-    if (data.pos_profile) posProfile.value = data.pos_profile;
+    if (data.pos_profile) {
+      posProfile.value = data.pos_profile;
+      // Online: cache what offline silent print needs (company header, QZ signing key).
+      void prepareOfflinePrinting(data.pos_profile);
+    }
     if (data.stock_settings) stockSettings.value = data.stock_settings;
     if (data.company) companyDoc.value = data.company;
     if (data.pos_opening_shift) posOpeningShift.value = data.pos_opening_shift;
   }
 
   const lastInvoiceId = ref<string | null>(null);
-  function setLastInvoice(id: string | null) {
+  const lastInvoiceDocument = ref<any | null>(null);
+  function setLastInvoice(id: string | null, document: any | null = null) {
     lastInvoiceId.value = id;
+    lastInvoiceDocument.value = document;
   }
 
   const lastStockAdjustment = ref<any>(null);
@@ -325,6 +332,7 @@ export const useUIStore = defineStore("ui", () => {
     companyDoc,
     posOpeningShift,
     lastInvoiceId,
+    lastInvoiceDocument,
     offers,
     applicableOffers,
     currency,

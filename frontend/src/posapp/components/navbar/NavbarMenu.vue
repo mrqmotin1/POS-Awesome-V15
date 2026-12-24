@@ -280,7 +280,7 @@
 		</v-card>
 	</v-dialog>
 
-	<QzTrayDialog v-model="showQzTrayDialog" />
+	<QzTrayDialog v-model="showQzTrayDialog" offline-only />
 
 	<!-- Notification Snackbars -->
 	<v-snackbar
@@ -517,22 +517,22 @@ export default {
 		},
 		quickActions() {
 			const actions = [
-				// {
-				// 	id: "switch-cashier",
-				// 	label: __("Switch Cashier"),
-				// 	subtitle: this.cashierName || __("Change terminal cashier"),
-				// 	icon: "mdi-account-switch-outline",
-				// 	tone: "primary",
-				// 	handler: "openEmployeeSwitch",
-				// },
-				// {
-				// 	id: "lock-screen",
-				// 	label: __("Lock Screen"),
-				// 	subtitle: __("Pause terminal until next cashier"),
-				// 	icon: "mdi-lock-outline",
-				// 	tone: "warning",
-				// 	handler: "lockPos",
-				// },
+				{
+					id: "switch-cashier",
+					label: __("Switch Cashier"),
+					subtitle: this.cashierName || __("Change terminal cashier"),
+					icon: "mdi-account-switch-outline",
+					tone: "primary",
+					handler: "openEmployeeSwitch",
+				},
+				{
+					id: "lock-screen",
+					label: __("Lock Screen"),
+					subtitle: __("Pause terminal until next cashier"),
+					icon: "mdi-lock-outline",
+					tone: "warning",
+					handler: "lockPos",
+				},
 				this.isEnabledSetting(this.posProfile?.posa_allow_print_last_invoice)
 					? {
 							id: "print-last-invoice",
@@ -630,8 +630,18 @@ export default {
 									handler: "openCustomerDisplay",
 								}
 							: null,
-						// QZ Tray Setup hidden (custom silent-print process)
-						null,
+						// Full QZ Tray Setup stays hidden (custom silent-print process);
+						// only its Offline Silent Print section is offered.
+						this.isEnabledSetting(this.posProfile?.posa_silent_print)
+							? {
+									id: "qz-offline-silent-print",
+									label: __("Offline Silent Print"),
+									subtitle: __("Print without QZ prompt while offline"),
+									icon: "mdi-printer-wireless",
+									tone: "primary",
+									handler: "openQzTraySetup",
+								}
+							: null,
 					].filter(Boolean),
 				},
 				{

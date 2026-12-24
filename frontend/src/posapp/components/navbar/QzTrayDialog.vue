@@ -3,10 +3,12 @@
 		<v-card class="qz-dialog-card">
 			<v-card-title class="d-flex align-center">
 				<v-icon start color="primary">mdi-printer-wireless</v-icon>
-				{{ __("QZ Tray Setup") }}
+				{{ offlineOnly ? __("Offline Silent Print") : __("QZ Tray Setup") }}
 			</v-card-title>
 
 			<v-card-text>
+				<!-- Connection, printer and certificate controls: full setup only. -->
+				<template v-if="!offlineOnly">
 				<v-alert
 					class="mb-4"
 					:type="qzConnecting ? 'warning' : qzConnected ? 'success' : 'error'"
@@ -103,6 +105,57 @@
 				<div class="text-caption mt-3">
 					{{ __("Import the certificate into QZ Tray and restart QZ Tray on each POS machine.") }}
 				</div>
+
+				<v-divider class="my-4"></v-divider>
+				</template>
+
+				<div v-if="!offlineOnly" class="text-subtitle-1 mb-2">{{ __("Offline Silent Print") }}</div>
+				<v-alert
+					data-test="qz-offline-signing-status"
+					:type="offlineSigningEnabled ? 'success' : 'info'"
+					variant="tonal"
+					density="comfortable"
+					class="mb-3"
+				>
+					{{
+						offlineSigningEnabled
+							? __("Enabled on this terminal. QZ prints silently while the POS is offline.")
+							: __("Not enabled on this terminal. While offline, QZ asks to Allow each print.")
+					}}
+				</v-alert>
+
+				<div class="d-flex flex-wrap ga-2">
+					<v-btn
+						data-test="qz-offline-signing-enable"
+						color="primary"
+						:loading="offlineSigningLoading"
+						:disabled="!qzCertReady"
+						@click="handleEnableOfflineSigning"
+					>
+						{{
+							offlineSigningEnabled
+								? __("Refresh Offline Silent Print")
+								: __("Enable Offline Silent Print")
+						}}
+					</v-btn>
+					<v-btn
+						v-if="offlineSigningEnabled"
+						data-test="qz-offline-signing-disable"
+						color="default"
+						variant="outlined"
+						:loading="offlineSigningLoading"
+						@click="handleDisableOfflineSigning"
+					>
+						{{ __("Remove From This Terminal") }}
+					</v-btn>
+				</div>
+				<div class="text-caption mt-3">
+					{{
+						__(
+							"Stores the QZ signing key in this browser (it cannot be read back out). Enable it only on trusted POS machines, while online.",
+						)
+					}}
+				</div>
 			</v-card-text>
 
 			<v-card-actions>
@@ -135,9 +188,16 @@ import {
 	setupQzCertificate,
 	type QzCertStatus,
 } from "../../services/qzTray";
+import {
+	disableOfflineSigning,
+	enableOfflineSigning,
+	hasOfflineSigningKey,
+} from "../../services/qzOfflineSigner";
 
 const props = defineProps<{
 	modelValue: boolean;
+	/** Show only the Offline Silent Print section (navbar menu). */
+	offlineOnly?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -149,6 +209,8 @@ const uiStore = useUIStore();
 const loadingPrinters = ref(false);
 const certificateLoading = ref(false);
 const savingProfilePrinter = ref(false);
+const offlineSigningEnabled = ref(false);
+const offlineSigningLoading = ref(false);
 
 const dialogModel = computed({
 	get: () => props.modelValue,
@@ -365,11 +427,50 @@ async function handleDownloadCertificate() {
 	}
 }
 
+async function refreshOfflineSigningStatus() {
+	try {
+		offlineSigningEnabled.value = await hasOfflineSigningKey();
+	} catch {
+		offlineSigningEnabled.value = false;
+	}
+}
+
+async function handleEnableOfflineSigning() {
+	offlineSigningLoading.value = true;
+	try {
+		// The server lets users of this silent-print POS Profile fetch the key.
+		await enableOfflineSigning(profileName.value || null);
+		notify("Offline silent print enabled on this terminal.", "success");
+	} catch (error: any) {
+		console.error("Failed to enable offline QZ signing", error);
+		notify(error?.message || "Failed to enable offline silent print.", "error");
+	} finally {
+		await refreshOfflineSigningStatus();
+		offlineSigningLoading.value = false;
+	}
+}
+
+async function handleDisableOfflineSigning() {
+	offlineSigningLoading.value = true;
+	try {
+		await disableOfflineSigning();
+		notify("Offline silent print removed from this terminal.", "success");
+	} catch (error: any) {
+		console.error("Failed to remove offline QZ signing", error);
+		notify(error?.message || "Failed to remove offline silent print.", "error");
+	} finally {
+		await refreshOfflineSigningStatus();
+		offlineSigningLoading.value = false;
+	}
+}
+
 watch(
 	() => props.modelValue,
 	async (open) => {
 		if (!open) return;
+		void refreshOfflineSigningStatus();
 		await checkQzCertificateOnce();
+		if (props.offlineOnly) return;
 		if (!qzConnected.value && !qzReconnectPaused.value) {
 			await handleConnect(false);
 		}
