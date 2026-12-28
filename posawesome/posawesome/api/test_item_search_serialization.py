@@ -274,6 +274,11 @@ class TestItemSearchSerialization(unittest.TestCase):
         self.assertEqual(plan.ranked_search_text, "")
         self.assertEqual(plan.filters["item_code"], "a")
 
+    def test_current_limit_search_field_overrides_the_legacy_alias(self):
+        plan = self._build_plan("a", {"posa_use_limit_search": 0, "pose_use_limit_search": 1})
+
+        self.assertNotIn("item_code", plan.filters)
+
     def test_word_filter_matches_pharmacy_metadata(self):
         row = {
             "item_code": "ITEM-001",
