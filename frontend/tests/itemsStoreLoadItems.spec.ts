@@ -801,8 +801,11 @@ describe("itemsStore loadItems", () => {
 			]);
 
 		await store.initialize(profile);
+		itemServiceMocks.getItemsData.mockResolvedValue([]);
 
-		const result = await store.searchItems("alpha");
+		const result = await store.searchItems("alpha", {
+			serverFallbackDelayMs: 0,
+		});
 
 		expect(result.map((item) => item.item_code)).toEqual(["ITEM-ALPHA"]);
 		expect(cacheMocks.getCachedSearchResult).not.toHaveBeenCalled();
@@ -1141,5 +1144,64 @@ describe("itemsStore loadItems", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	describe("normal search mode", () => {
+		const profile = {
+			name: "POS-1",
+			warehouse: "Main WH",
+			selling_price_list: "Retail",
+			currency: "BDT",
+			item_groups: [],
+			posa_use_limit_search: 0,
+		} as any;
+		const codes = (list: any[]) => list.map((item) => item.item_code);
+		const lonapam = { item_code: "LONAPAM", item_name: "Lonapam 1 mg" };
+		const napa = { item_code: "NAPA", item_name: "Napa 100 ml Syrup" };
+
+		it("finds an item that is not loaded, even when loaded items match", async () => {
+			const store = useItemsStore();
+			await store.initialize(profile);
+			offlineMocks.searchStoredItems.mockResolvedValue([lonapam] as any);
+			itemServiceMocks.getItemsData.mockResolvedValue([napa, lonapam]);
+
+			await store.searchItems("napa", { serverFallbackDelayMs: 0 });
+
+			expect(codes(store.filteredItems)).toEqual(["NAPA", "LONAPAM"]);
+			// The loaded catalog is untouched, and comes back when the box is cleared.
+			expect(codes(store.items)).toEqual(["ITEM-1"]);
+			await store.searchItems("");
+			expect(codes(store.filteredItems)).toEqual(["ITEM-1"]);
+		});
+
+		it("uses only stored items when offline", async () => {
+			const store = useItemsStore();
+			await store.initialize(profile);
+			itemServiceMocks.getItemsData.mockClear();
+			offlineMocks.isOffline.mockReturnValue(true);
+			offlineMocks.searchStoredItems.mockResolvedValue([napa] as any);
+
+			await store.searchItems("napa", { serverFallbackDelayMs: 0 });
+
+			expect(codes(store.filteredItems)).toEqual(["NAPA"]);
+			expect(itemServiceMocks.getItemsData).not.toHaveBeenCalled();
+		});
+
+		it("does not drop a catalog load that is still running", async () => {
+			const store = useItemsStore();
+			await store.initialize(profile);
+			let release!: (items: any[]) => void;
+			itemServiceMocks.getItemsData.mockReturnValueOnce(
+				new Promise<any[]>((resolve) => (release = resolve)),
+			);
+			const load = store.loadItems({ forceServer: true });
+			itemServiceMocks.getItemsData.mockResolvedValue([napa]);
+			await store.searchItems("napa", { serverFallbackDelayMs: 0 });
+			release([lonapam]);
+			await load;
+
+			expect(codes(store.items)).toEqual(["LONAPAM"]);
+			expect(codes(store.filteredItems)).toEqual(["NAPA"]);
+		});
 	});
 });

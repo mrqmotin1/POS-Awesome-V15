@@ -276,8 +276,8 @@ export function useItemsSearch() {
 
 		if (normalizedCode === searchTerm) return 1000;
 		if (normalizedBarcodes.includes(searchTerm)) return 950;
+		if (normalizedName.startsWith(searchTerm)) return 900;
 		if (normalizedCode.startsWith(searchTerm)) return 800;
-		if (normalizedName.startsWith(searchTerm)) return 700;
 		if (
 			searchTerms.length &&
 			searchTerms.every((token) =>

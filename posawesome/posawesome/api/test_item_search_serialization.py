@@ -112,14 +112,12 @@ class TestItemSearchSerialization(unittest.TestCase):
 
         plan = self.module.SearchPlan(
             filters={},
-            or_filters=[],
             fields=["item_code", "item_name", "modified"],
             limit_page_length=1,
             limit_start=0,
             order_by="item_name asc",
             page_size=1,
             initial_page_start=0,
-            item_code_for_search=None,
             search_words=[],
             normalized_search_value="",
             word_filter_active=False,
@@ -136,49 +134,85 @@ class TestItemSearchSerialization(unittest.TestCase):
         self.assertEqual(len(serialized_payloads), 1)
         self.assertIn("2026-04-23 10:30:00", serialized_payloads[0])
 
-    def test_interactive_query_prepends_an_exact_item_code_candidate(self):
-        calls = []
-
-        def fake_get_all(*args, **kwargs):
-            calls.append(kwargs)
-            if kwargs.get("filters", {}).get("item_code") == "02017":
-                return [{"item_code": "02017", "item_name": "Exact Item"}]
-            return [{"item_code": "OTHER", "item_name": "Alphabetical First"}]
-
-        self.module.frappe.get_all = fake_get_all
-        self.module.get_items_details = lambda _profile, rows, **_kwargs: [
-            {"item_code": row["item_code"]} for row in json.loads(rows)
-        ]
-        self.module._build_attribute_maps = lambda *args, **kwargs: ({}, {})
-        self.module._shape_item_row = lambda item, detail, plan, **kwargs: item
-        self.module._matches_search_words = lambda *args, **kwargs: True
-
-        plan = self.module.SearchPlan(
-            filters={},
-            or_filters=[["item_code", "like", "%02017%"]],
-            fields=["item_code", "item_name"],
-            limit_page_length=2,
-            limit_start=0,
-            order_by="item_name asc",
-            page_size=2,
-            initial_page_start=0,
-            item_code_for_search="02017",
-            search_words=["02017"],
-            normalized_search_value="02017",
-            word_filter_active=True,
+    def _build_plan(self, search_value, pos_profile=None, limit=50):
+        return self.module._build_search_plan(
+            pos_profile=pos_profile or {},
+            item_group="",
+            search_value=search_value,
+            limit=limit,
+            offset=0,
+            start_after=None,
+            start_after_item_code=None,
+            modified_after=None,
             include_description=False,
             include_image=False,
-            posa_display_items_in_stock=False,
-            posa_show_template_items=False,
+            item_groups=None,
         )
 
-        result = self.module._run_item_query({}, None, None, plan)
+    def test_ranked_search_keeps_match_order_and_limits_after_ranking(self):
+        ranked = [f"NAPA-{index}" for index in range(3)] + ["LONAPAM"]
+        self.module._get_ranked_item_names = lambda *args: ranked
 
-        self.assertEqual(
-            [row["item_code"] for row in result],
-            ["02017", "OTHER"],
-        )
-        self.assertEqual(calls[1]["filters"]["item_code"], "02017")
+        def fake_get_all(_doctype, **kwargs):
+            # The database returns rows in its own order.
+            return [
+                {"name": name, "item_code": name, "item_name": name}
+                for name in sorted(kwargs["filters"]["name"][1])
+            ]
+
+        detail_batches = []
+
+        def fake_details(_profile, rows, **_kwargs):
+            rows = json.loads(rows)
+            detail_batches.append(len(rows))
+            return [{"item_code": row["item_code"]} for row in rows]
+
+        self.module.frappe.get_all = fake_get_all
+        self.module.get_items_details = fake_details
+
+        for limit, expected in ((2, ranked[:2]), (50, ranked)):
+            with self.subTest(limit=limit):
+                detail_batches.clear()
+                result = self.module._run_item_query({}, None, None, self._build_plan("napa", limit=limit))
+                self.assertEqual([row["item_code"] for row in result], expected)
+                self.assertEqual(sum(detail_batches), len(expected))
+
+    def test_ranked_search_reads_on_when_filters_remove_the_first_matches(self):
+        ranked = [f"ITEM-{index:04d}" for index in range(1200)]
+        self.module._get_ranked_item_names = lambda *args: ranked
+        self.module.frappe.get_all = lambda _doctype, **kwargs: [
+            {"name": name, "item_code": name} for name in kwargs["filters"]["name"][1] if name >= "ITEM-1100"
+        ]
+        self.module.get_items_details = lambda _profile, rows, **_kwargs: []
+
+        result = self.module._run_item_query({}, None, None, self._build_plan("item", limit=2))
+
+        self.assertEqual([row["item_code"] for row in result], ["ITEM-1100", "ITEM-1101"])
+
+    def test_search_covers_the_whole_catalog_in_both_search_modes(self):
+        for profile in ({}, {"posa_use_limit_search": 1}, {"pose_use_limit_search": 1}):
+            with self.subTest(profile=profile):
+                plan = self._build_plan("napa syrup", profile, limit=1000)
+                self.assertEqual(plan.ranked_search_text, "napa syrup")
+                self.assertEqual(plan.limit_page_length, 100)
+
+    def test_ranked_names_match_every_word_and_escape_wildcards(self):
+        calls = []
+
+        def fake_sql(query, params, **_kwargs):
+            calls.append((query, params))
+            return [("A",), ("B",)]
+
+        self.module.frappe.db.sql = fake_sql
+
+        self.assertEqual(self.module._get_ranked_item_names("Napa  5%", "CODE-1"), ["A", "B"])
+        query, params = calls[0]
+        self.assertIn("%(word_0)s", query)
+        self.assertIn("%(word_1)s", query)
+        self.assertNotIn("limit", query.lower())
+        self.assertEqual(params["prefix"], "Napa 5\\%%")
+        self.assertEqual(params["word_1"], "%5\\%%")
+        self.assertEqual(params["resolved"], "CODE-1")
 
     def test_item_code_cursor_uses_keyset_plan_without_offset(self):
         plan = self.module._build_search_plan(
@@ -222,71 +256,27 @@ class TestItemSearchSerialization(unittest.TestCase):
         self.assertEqual(self.module._coerce_hot_catalog_limit(50), 100)
         self.assertEqual(self.module._coerce_hot_catalog_limit(20000), 10000)
 
-    def test_search_plan_includes_installed_pharmacy_fields(self):
-        self.module.installed_item_search_fields = lambda: [
-            "retailmind_old_pos_generic_name",
-            "retailmind_old_pos_rack",
-        ]
+    def test_ranked_search_includes_installed_pharmacy_fields(self):
+        queries = []
+        original = self.module.installed_item_search_fields
+        self.module.installed_item_search_fields = lambda: ["retailmind_old_pos_generic_name"]
+        self.addCleanup(setattr, self.module, "installed_item_search_fields", original)
+        self.module.frappe.db.sql = lambda query, params, **_kwargs: queries.append(query) or []
 
-        plan = self.module._build_search_plan(
-            pos_profile={"posa_use_limit_search": 1},
-            item_group="",
-            search_value="paracetamol",
-            limit=50,
-            offset=0,
-            start_after=None,
-            start_after_item_code=None,
-            modified_after=None,
-            include_description=False,
-            include_image=False,
-            item_groups=None,
-        )
+        self.module._get_ranked_item_names("paracetamol")
 
-        self.assertIn("retailmind_old_pos_generic_name", plan.fields)
-        self.assertIn(
-            ["retailmind_old_pos_generic_name", "like", "%paracetamol%"],
-            plan.or_filters,
-        )
+        self.assertIn("item.`retailmind_old_pos_generic_name` like %(word_0)s", queries[0])
 
-    def test_legacy_limit_search_field_uses_the_bounded_search_plan(self):
-        plan = self.module._build_search_plan(
-            pos_profile={"pose_use_limit_search": 1, "posa_search_limit": 1000},
-            item_group="",
-            search_value="panadol",
-            limit=1000,
-            offset=0,
-            start_after=None,
-            start_after_item_code=None,
-            modified_after=None,
-            include_description=False,
-            include_image=False,
-            item_groups=None,
-        )
+    def test_one_letter_limit_search_matches_the_exact_code_only(self):
+        plan = self._build_plan("a", {"posa_use_limit_search": 1})
 
-        self.assertEqual(plan.limit_page_length, 100)
-        self.assertEqual(plan.page_size, 100)
-        self.assertTrue(plan.or_filters)
-        self.assertEqual(plan.item_code_for_search, "panadol")
+        self.assertEqual(plan.ranked_search_text, "")
+        self.assertEqual(plan.filters["item_code"], "a")
 
     def test_current_limit_search_field_overrides_the_legacy_alias(self):
-        plan = self.module._build_search_plan(
-            pos_profile={
-                "posa_use_limit_search": 0,
-                "pose_use_limit_search": 1,
-            },
-            item_group="",
-            search_value="panadol",
-            limit=50,
-            offset=0,
-            start_after=None,
-            start_after_item_code=None,
-            modified_after=None,
-            include_description=False,
-            include_image=False,
-            item_groups=None,
-        )
+        plan = self._build_plan("a", {"posa_use_limit_search": 0, "pose_use_limit_search": 1})
 
-        self.assertEqual(plan.or_filters, [])
+        self.assertNotIn("item_code", plan.filters)
 
     def test_word_filter_matches_pharmacy_metadata(self):
         row = {

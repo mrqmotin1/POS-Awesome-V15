@@ -25,6 +25,8 @@ from posawesome.posawesome.api.item_processing.details import get_items_details
 from posawesome.posawesome.api.item_sale_controls import installed_item_search_fields
 
 INTERACTIVE_SEARCH_RESULT_LIMIT = 100
+MIN_SEARCH_LENGTH = 2
+SEARCH_CANDIDATE_CHUNK = 500
 
 
 @dataclass(frozen=True)
@@ -52,14 +54,12 @@ class SearchPlan:
     """Complete set of parameters required to execute the item search."""
 
     filters: Dict[str, Any]
-    or_filters: List[Any]
     fields: List[str]
     limit_page_length: Optional[int]
     limit_start: Optional[int]
     order_by: str
     page_size: int
     initial_page_start: int
-    item_code_for_search: Optional[str]
     search_words: List[str]
     normalized_search_value: str
     word_filter_active: bool
@@ -67,6 +67,9 @@ class SearchPlan:
     include_image: bool
     posa_display_items_in_stock: bool
     posa_show_template_items: bool
+    # Text to match and rank over the whole Item table. Empty: plain listing.
+    ranked_search_text: str = ""
+    resolved_item_code: Optional[str] = None
 
 
 def normalize_brand(brand: str) -> str:
@@ -128,12 +131,11 @@ def _build_search_plan(
     if item_groups:
         filters["item_group"] = ["in", list(item_groups)]
 
-    or_filters: List[Any] = []
-    item_code_for_search: Optional[str] = None
     search_words: List[str] = []
     normalized_search_value = ""
-    longest_search_token = ""
     raw_search_value = ""
+    ranked_search_text = ""
+    resolved_item_code: Optional[str] = None
 
     if search_value:
         raw_search_value = cstr(search_value).strip()
@@ -145,8 +147,6 @@ def _build_search_plan(
             cleaned = cstr(token).strip()
             if not cleaned:
                 continue
-            if len(cleaned) > len(longest_search_token):
-                longest_search_token = cleaned
             lowered = cleaned.lower()
             if lowered not in seen:
                 seen.append(lowered)
@@ -154,26 +154,12 @@ def _build_search_plan(
         normalized_search_value = " ".join(search_words)
 
         resolved_item_code = data.get("item_code")
-        base_search_term = resolved_item_code or (longest_search_token or raw_search_value)
-        min_search_len = 2
-
-        if use_limit_search:
-            if len(raw_search_value) >= min_search_len:
-                or_filters = [
-                    ["name", "like", f"{base_search_term}%"],
-                    ["item_name", "like", f"{base_search_term}%"],
-                    ["item_code", "like", f"%{base_search_term}%"],
-                ]
-                or_filters.extend(
-                    [field, "like", f"%{base_search_term}%"]
-                    for field in installed_item_search_fields()
-                )
-                item_code_for_search = base_search_term
-
-            if len(raw_search_value) < min_search_len:
-                filters["item_code"] = base_search_term
-        elif resolved_item_code:
+        if resolved_item_code and not use_limit_search:
             filters["item_code"] = resolved_item_code
+        elif len(raw_search_value) >= MIN_SEARCH_LENGTH:
+            ranked_search_text = raw_search_value
+        elif use_limit_search and raw_search_value:
+            filters["item_code"] = resolved_item_code or raw_search_value
 
     if item_group and item_group.upper() != "ALL":
         filters["item_group"] = ["like", f"%{item_group}%"]
@@ -196,7 +182,7 @@ def _build_search_plan(
     if limit is not None:
         limit_page_length = (
             min(limit, INTERACTIVE_SEARCH_RESULT_LIMIT)
-            if use_limit_search and raw_search_value
+            if raw_search_value
             else limit
         )
         if offset and not start_after and start_after_item_code is None:
@@ -237,14 +223,12 @@ def _build_search_plan(
 
     return SearchPlan(
         filters=filters,
-        or_filters=or_filters,
         fields=fields,
         limit_page_length=limit_page_length,
         limit_start=limit_start,
         order_by=order_by,
         page_size=page_size,
         initial_page_start=initial_page_start,
-        item_code_for_search=item_code_for_search,
         search_words=search_words,
         normalized_search_value=normalized_search_value,
         word_filter_active=word_filter_active,
@@ -252,7 +236,109 @@ def _build_search_plan(
         include_image=include_image,
         posa_display_items_in_stock=bool(posa_display_items_in_stock),
         posa_show_template_items=bool(posa_show_template_items),
+        ranked_search_text=ranked_search_text,
+        resolved_item_code=resolved_item_code,
     )
+
+
+def _escape_like(value: str) -> str:
+    """Escape LIKE wildcards so a typed % or _ is matched literally."""
+
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _get_ranked_item_names(search_text: str, resolved_item_code: Optional[str] = None) -> List[str]:
+    """Return every Item matching ``search_text``, best match first.
+
+    The whole Item table is matched and sorted before any limit applies, so a
+    page limit can never hide the best match. Each typed word must be found in
+    the name, code, barcode, brand, group or an installed search field. Order:
+    exact code or barcode, name starting with the text, every word starting a
+    word of the name, code starting with the text, text inside the name, then
+    matches in other fields only. Ties are alphabetical.
+    """
+
+    words = list(dict.fromkeys(cstr(search_text).lower().split()))
+    if not words:
+        return []
+
+    text = " ".join(cstr(search_text).split())
+    columns = ["item_name", "item_code", "brand", "item_group"]
+    columns.extend(field for field in installed_item_search_fields() if field not in columns)
+
+    params: Dict[str, Any] = {
+        "exact": text,
+        "resolved": cstr(resolved_item_code or ""),
+        "prefix": f"{_escape_like(text)}%",
+        "inside": f"%{_escape_like(text)}%",
+    }
+    word_matches = []
+    word_starts = []
+    for index, word in enumerate(words):
+        escaped = _escape_like(word)
+        params[f"word_{index}"] = f"%{escaped}%"
+        params[f"start_{index}"] = f"{escaped}%"
+        params[f"next_{index}"] = f"% {escaped}%"
+        field_matches = [f"item.`{column}` like %(word_{index})s" for column in columns]
+        field_matches.append(
+            "item.name in (select parent from `tabItem Barcode`"
+            f" where parenttype = 'Item' and barcode like %(word_{index})s)"
+        )
+        word_matches.append(f"({' or '.join(field_matches)})")
+        word_starts.append(
+            f"(item.item_name like %(start_{index})s or item.item_name like %(next_{index})s)"
+        )
+
+    rows = frappe.db.sql(
+        f"""
+        select item.name
+        from `tabItem` item
+        where item.disabled = 0
+            and (item.name = %(resolved)s or ({" and ".join(word_matches)}))
+        order by
+            case
+                when item.name = %(resolved)s or item.item_code = %(exact)s then 0
+                when item.item_name like %(prefix)s then 1
+                when {" and ".join(word_starts)} then 2
+                when item.item_code like %(prefix)s then 3
+                when item.item_name like %(inside)s then 4
+                else 5
+            end,
+            item.item_name, item.name
+        """,
+        params,
+    )
+    return [row[0] for row in rows]
+
+
+def _iter_ranked_item_pages(plan: SearchPlan):
+    """Yield pages of Item rows for a text search in ranked order."""
+
+    names = _get_ranked_item_names(plan.ranked_search_text, plan.resolved_item_code)
+    to_skip = plan.initial_page_start
+    page: List[Dict[str, Any]] = []
+    for start in range(0, len(names), SEARCH_CANDIDATE_CHUNK):
+        chunk = names[start : start + SEARCH_CANDIDATE_CHUNK]
+        rows = frappe.get_all(
+            "Item",
+            filters={**plan.filters, "name": ["in", chunk]},
+            fields=plan.fields,
+            limit_page_length=len(chunk),
+        )
+        rows_by_name = {row.get("name"): row for row in rows}
+        for name in chunk:
+            row = rows_by_name.get(name)
+            if not row:
+                continue
+            if to_skip:
+                to_skip -= 1
+                continue
+            page.append(row)
+            if len(page) >= plan.page_size:
+                yield page
+                page = []
+    if page:
+        yield page
 
 
 def _collect_searchable_values(row: Dict[str, Any]) -> List[str]:
@@ -427,6 +513,45 @@ def _build_attribute_maps(
     return template_attributes_map, variant_attributes_map
 
 
+def _append_shaped_rows(
+    result: List[Dict[str, Any]],
+    items_data: Sequence[Dict[str, Any]],
+    pos_profile: Dict[str, Any],
+    price_list: Optional[str],
+    customer: Optional[str],
+    plan: SearchPlan,
+) -> None:
+    """Add price and stock details to one page of items and append it to ``result``."""
+
+    details = get_items_details(
+        json.dumps(pos_profile),
+        as_json(items_data),
+        price_list=price_list,
+        customer=customer,
+    )
+    detail_map = {d["item_code"]: d for d in details}
+    template_attributes_map, variant_attributes_map = _build_attribute_maps(items_data, plan)
+
+    for item in items_data:
+        row = _shape_item_row(
+            dict(item),
+            detail_map.get(item.get("item_code"), {}),
+            plan,
+            template_attributes_map=template_attributes_map,
+            variant_attributes_map=variant_attributes_map,
+        )
+        if not row:
+            continue
+        # A ranked search was already matched on every word in SQL.
+        if not plan.ranked_search_text and not _matches_search_words(
+            row, plan.search_words, plan.word_filter_active
+        ):
+            continue
+        result.append(row)
+        if plan.limit_page_length and len(result) >= plan.limit_page_length:
+            break
+
+
 def _run_item_query(
     pos_profile: Dict[str, Any],
     price_list: Optional[str],
@@ -438,87 +563,28 @@ def _run_item_query(
     result: List[Dict[str, Any]] = []
     page_start = plan.initial_page_start
 
+    if plan.ranked_search_text:
+        for items_data in _iter_ranked_item_pages(plan):
+            _append_shaped_rows(result, items_data, pos_profile, price_list, customer, plan)
+            if plan.limit_page_length and len(result) >= plan.limit_page_length:
+                break
+        return result
+
     while True:
         items_data = frappe.get_all(
             "Item",
             filters=plan.filters,
-            or_filters=plan.or_filters or None,
             fields=plan.fields,
             limit_start=page_start,
             limit_page_length=plan.page_size,
             order_by=plan.order_by,
         )
 
-        if not items_data and plan.item_code_for_search and page_start == plan.initial_page_start:
-            items_data = frappe.get_all(
-                "Item",
-                filters=plan.filters,
-                or_filters=[
-                    ["name", "like", f"%{plan.item_code_for_search}%"],
-                    ["item_name", "like", f"%{plan.item_code_for_search}%"],
-                    ["item_code", "like", f"%{plan.item_code_for_search}%"],
-                ],
-                fields=plan.fields,
-                limit_start=page_start,
-                limit_page_length=plan.page_size,
-                order_by=plan.order_by,
-            )
-
         page_count = len(items_data)
-        if (
-            plan.item_code_for_search
-            and plan.initial_page_start == 0
-            and page_start == plan.initial_page_start
-            and not isinstance(plan.filters.get("item_code"), (list, tuple))
-        ):
-            exact_filters = dict(plan.filters)
-            exact_filters["item_code"] = plan.item_code_for_search
-            exact_rows = frappe.get_all(
-                "Item",
-                filters=exact_filters,
-                fields=plan.fields,
-                limit_page_length=1,
-                order_by="item_code asc",
-            )
-            if exact_rows:
-                seen_codes = {cstr(row.get("item_code")) for row in exact_rows}
-                items_data = (
-                    exact_rows
-                    + [
-                        row
-                        for row in items_data
-                        if cstr(row.get("item_code")) not in seen_codes
-                    ]
-                )
-
         if not items_data:
             break
 
-        details = get_items_details(
-            json.dumps(pos_profile),
-            as_json(items_data),
-            price_list=price_list,
-            customer=customer,
-        )
-        detail_map = {d["item_code"]: d for d in details}
-        template_attributes_map, variant_attributes_map = _build_attribute_maps(items_data, plan)
-
-        for item in items_data:
-            detail = detail_map.get(item.get("item_code"), {})
-            row = _shape_item_row(
-                dict(item),
-                detail,
-                plan,
-                template_attributes_map=template_attributes_map,
-                variant_attributes_map=variant_attributes_map,
-            )
-            if not row:
-                continue
-            if not _matches_search_words(row, plan.search_words, plan.word_filter_active):
-                continue
-            result.append(row)
-            if plan.limit_page_length and len(result) >= plan.limit_page_length:
-                break
+        _append_shaped_rows(result, items_data, pos_profile, price_list, customer, plan)
 
         if plan.limit_page_length and len(result) >= plan.limit_page_length:
             break
@@ -797,14 +863,12 @@ def _enrich_hot_items(
 
     plan = SearchPlan(
         filters={},
-        or_filters=[],
         fields=list(_get_hot_catalog_fields(include_description, include_image)),
         limit_page_length=None,
         limit_start=None,
         order_by="item_name asc",
         page_size=len(item_rows),
         initial_page_start=0,
-        item_code_for_search=None,
         search_words=[],
         normalized_search_value="",
         word_filter_active=False,
