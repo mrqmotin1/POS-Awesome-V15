@@ -172,7 +172,8 @@ export function useItemSearch() {
 
 	/**
 	 * Optimized search and pagination.
-	 * Filters items and returns a slice based on limit, doing both in a single pass for performance.
+	 * Filters items and returns a slice based on limit. A text search ranks every
+	 * match before slicing, so the limit never hides the best match.
 	 *
 	 * @param {Array} items - Source items
 	 * @param {Object} filters - Filter configuration
@@ -217,6 +218,8 @@ export function useItemSearch() {
 		}
 
 		const result: SearchItem[] = [];
+		const nameWordMatches: SearchItem[] = [];
+		const otherMatches: SearchItem[] = [];
 		const activeTerms = searchTerms || [];
 		const resolveItemRate = (item: SearchItem): number => {
 			const candidates = [
@@ -282,6 +285,21 @@ export function useItemSearch() {
 				if (!hasBarcode) continue;
 			}
 
+			if (needsLocalSearch) {
+				const name = String(item.item_name || "").toLowerCase();
+				const code = String(item.item_code || "").toLowerCase();
+				if (!name.startsWith(term) && code !== term) {
+					const nameWords = name.split(/\s+/);
+					const startsNameWords = activeTerms.every((t) =>
+						nameWords.some((word) => word.startsWith(t)),
+					);
+					(startsNameWords ? nameWordMatches : otherMatches).push(
+						item,
+					);
+					continue;
+				}
+			}
+
 			result.push(item);
 
 			if (result.length >= limit) {
@@ -289,7 +307,9 @@ export function useItemSearch() {
 			}
 		}
 
-		return result;
+		return needsLocalSearch
+			? [...result, ...nameWordMatches, ...otherMatches].slice(0, limit)
+			: result;
 	};
 
 	return {

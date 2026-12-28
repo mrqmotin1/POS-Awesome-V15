@@ -265,8 +265,8 @@ const scoreStoredItemSearch = (
 
 	if (itemCode === term) return 1000;
 	if (barcodes.includes(term)) return 950;
+	if (itemName.startsWith(term)) return 900;
 	if (itemCode.startsWith(term)) return 800;
-	if (itemName.startsWith(term)) return 700;
 	if (
 		terms.length &&
 		terms.every((token) =>
@@ -756,6 +756,9 @@ export async function searchStoredItems({
 				.sort(
 					(left, right) =>
 						right.score - left.score ||
+						String(left.item.item_name || "").localeCompare(
+							String(right.item.item_name || ""),
+						) ||
 						left.originalIndex - right.originalIndex,
 				)
 				.slice(offset, offset + limit)

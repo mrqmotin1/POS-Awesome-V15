@@ -63,4 +63,37 @@ describe("useItemSearch display filtering", () => {
 
 		expect(result.map((item) => item.item_code)).toEqual(["ITEM-003"]);
 	});
+
+	it("lists names starting with the text first, even when they are loaded last", () => {
+		const { filterAndPaginate } = useItemSearch();
+		const names = [
+			"Finapark 50 mg Tablet",
+			"Lonapam 1 mg Tablet",
+			"Lonapam 2 mg Tablet",
+			"Extra Napa 5 ml Drops",
+			"Napa 100 ml IV Infusion",
+			"Napa 100 ml Syrup",
+		];
+		const items = names.map((item_name, index) => ({
+			item_code: `M${index}`,
+			item_name,
+		}));
+		const search = (limit: number) =>
+			filterAndPaginate(items, { searchTerm: "napa", limit }).map(
+				(item) => item.item_name,
+			);
+
+		expect(search(50)).toEqual([
+			"Napa 100 ml IV Infusion",
+			"Napa 100 ml Syrup",
+			"Extra Napa 5 ml Drops",
+			"Finapark 50 mg Tablet",
+			"Lonapam 1 mg Tablet",
+			"Lonapam 2 mg Tablet",
+		]);
+		expect(search(2)).toEqual([
+			"Napa 100 ml IV Infusion",
+			"Napa 100 ml Syrup",
+		]);
+	});
 });

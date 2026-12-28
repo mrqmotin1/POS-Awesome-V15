@@ -1051,9 +1051,14 @@ export const useItemsStore = defineStore("items", () => {
 
 	const loadItems = async (options: LoadItemsOptions = {}) => {
 		const startTime = performance.now();
-		const currentRequestToken = ++requestToken.value;
-		let cacheKey: string | null = null;
 		const commitToCatalog = options.commitToCatalog !== false;
+		// A search only reads the server. It must not supersede a catalog load that
+		// is still running, or the catalog would never finish loading.
+		const currentRequestToken = commitToCatalog
+			? ++requestToken.value
+			: requestToken.value;
+		const wasLoading = isLoading.value;
+		let cacheKey: string | null = null;
 
 		try {
 			isLoading.value = true;
@@ -1187,7 +1192,10 @@ export const useItemsStore = defineStore("items", () => {
 				throw error;
 			}
 
-			if (requestToken.value !== currentRequestToken) {
+			if (
+				commitToCatalog &&
+				requestToken.value !== currentRequestToken
+			) {
 				return;
 			}
 
@@ -1277,7 +1285,11 @@ export const useItemsStore = defineStore("items", () => {
 				throw error;
 			}
 		} finally {
-			if (requestToken.value === currentRequestToken) {
+			if (
+				commitToCatalog
+					? requestToken.value === currentRequestToken
+					: !wasLoading
+			) {
 				isLoading.value = false;
 			}
 			if (cacheKey) {
@@ -1292,8 +1304,8 @@ export const useItemsStore = defineStore("items", () => {
 			return filteredItems.value;
 		}
 
-		cancelBackgroundSync();
-
+		// Keep the background sync running: it fills the offline catalog and does
+		// not touch the visible list in limit-search mode.
 		searchTerm.value = "";
 		lastSearch.value = "";
 		cachedPagination.value.enabled = false;
@@ -1352,10 +1364,7 @@ export const useItemsStore = defineStore("items", () => {
 				);
 			} else {
 				cachedPagination.value.search = "";
-				cachedPagination.value.offset = Math.min(
-					cachedPagination.value.offset,
-					items.value.length,
-				);
+				cachedPagination.value.offset = items.value.length;
 				setFilteredItems(
 					filterItemsByGroup(items.value, itemGroup.value),
 				);
@@ -1489,12 +1498,20 @@ export const useItemsStore = defineStore("items", () => {
 					[hotSearchResults, Array.isArray(results) ? results : []],
 					resultLimit,
 				);
-
 				if (
-					searchResults.length === 0 &&
-					shouldTryServerSearchFallback(term, normalizedGroup)
+					normalizeSearchScope(searchTerm.value) !==
+					requestedSearchScope
 				) {
-					searchResults = await scheduleServerSearchFallback(
+					return [];
+				}
+
+				// Show stored matches at once, then let the server, which searches
+				// every item, have the last word.
+				if (shouldTryServerSearchFallback(term, normalizedGroup)) {
+					if (searchResults.length > 0) {
+						setFilteredItems(searchResults, term);
+					}
+					const serverResults = await scheduleServerSearchFallback(
 						term,
 						normalizedGroup,
 						options,
@@ -1504,6 +1521,9 @@ export const useItemsStore = defineStore("items", () => {
 						requestedSearchScope
 					) {
 						return [];
+					}
+					if (serverResults.length > 0) {
+						searchResults = serverResults;
 					}
 				} else {
 					cancelPendingServerSearchFallback(searchResults);

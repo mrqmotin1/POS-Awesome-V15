@@ -332,6 +332,7 @@ import { registerItemsSelectorEvents } from "../../../composables/pos/items/useI
 import { registerItemsSelectorTypeToSearch } from "../../../composables/pos/items/useItemsSelectorTypeToSearch";
 import { useItemsSelectorLayoutLifecycle } from "../../../composables/pos/items/useItemsSelectorLayoutLifecycle";
 import { useItemsSelectorSearchInput } from "../../../composables/pos/items/useItemsSelectorSearchInput";
+import { useTypedItemSearch } from "../../../composables/pos/items/useTypedItemSearch";
 import { useItemsSelectorScannerBridge } from "../../../composables/pos/items/useItemsSelectorScannerBridge";
 import { useItemsSelectorPriceListSync } from "../../../composables/pos/items/useItemsSelectorPriceListSync";
 import { useItemsSelectorPanelSizing } from "../../../composables/pos/items/useItemsSelectorPanelSizing";
@@ -1773,7 +1774,16 @@ const focusSearchInput = () => {
 	}
 	itemsSelectorFocus.focusItemSearch();
 };
-cleanupSearchInput = stopSearchInputWatcher;
+// The counter grid dialog runs its own search (see the initialSearch watcher).
+const typedItemSearch = useTypedItemSearch({
+	searchText: first_search,
+	isEnabled: () => props.presentation !== "counter-grid-dialog",
+	searchItems: (term, options) => itemsIntegration.searchItems(term, options),
+});
+cleanupSearchInput = () => {
+	stopSearchInputWatcher();
+	typedItemSearch.cleanup();
+};
 const {
 	newItemDialog,
 	newItemDialogScannedBarcode,
