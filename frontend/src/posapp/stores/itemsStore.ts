@@ -289,6 +289,31 @@ export const useItemsStore = defineStore("items", () => {
 		filteredItemsSearchTerm.value = normalizeSearchScope(searchScope);
 	};
 
+	/**
+	 * Updates the search results on screen after loaded items changed. The results
+	 * keep their order, and keep matches that are not loaded in the browser.
+	 */
+	const refreshSearchResults = (applyChange: (_item: Item) => void) => {
+		const term = searchTerm.value;
+		if (
+			filteredItems.value.length > 0 &&
+			filteredItemsSearchTerm.value === normalizeSearchScope(term)
+		) {
+			filteredItems.value.forEach(applyChange);
+			setFilteredItems([...filteredItems.value], term);
+			return;
+		}
+		setFilteredItems(
+			performRankedLocalSearch(
+				term,
+				items.value,
+				itemGroup.value,
+				Infinity,
+			),
+			term,
+		);
+	};
+
 	const isLargeCatalogWindow = () =>
 		cachedPagination.value.enabled ||
 		totalItemCount.value > LARGE_CATALOG_THRESHOLD;
@@ -1718,44 +1743,28 @@ export const useItemsStore = defineStore("items", () => {
 			priceMap.set(item.item_code, item);
 		});
 
-		items.value.forEach((item) => {
+		const applyPrice = (item: Item) => {
 			const priceItem = priceMap.get(item.item_code);
-			if (priceItem) {
-				const nextRate =
-					priceItem.price_list_rate || priceItem.rate || 0;
-				const nextCurrency =
-					priceItem.currency ||
-					item.original_currency ||
-					item.currency ||
-					posProfile.value?.currency;
-
-				item.rate = nextRate;
-				item.price_list_rate = nextRate;
-				item.original_rate = nextRate;
-				item.original_currency = nextCurrency;
-				item.currency = nextCurrency;
+			if (!priceItem) {
+				return;
 			}
-		});
-		if (hotItems.value.length > 0) {
-			hotItems.value.forEach((item) => {
-				const priceItem = priceMap.get(item.item_code);
-				if (!priceItem) {
-					return;
-				}
-				const nextRate =
-					priceItem.price_list_rate || priceItem.rate || 0;
-				const nextCurrency =
-					priceItem.currency ||
-					item.original_currency ||
-					item.currency ||
-					posProfile.value?.currency;
+			const nextRate = priceItem.price_list_rate || priceItem.rate || 0;
+			const nextCurrency =
+				priceItem.currency ||
+				item.original_currency ||
+				item.currency ||
+				posProfile.value?.currency;
 
-				item.rate = nextRate;
-				item.price_list_rate = nextRate;
-				item.original_rate = nextRate;
-				item.original_currency = nextCurrency;
-				item.currency = nextCurrency;
-			});
+			item.rate = nextRate;
+			item.price_list_rate = nextRate;
+			item.original_rate = nextRate;
+			item.original_currency = nextCurrency;
+			item.currency = nextCurrency;
+		};
+
+		items.value.forEach(applyPrice);
+		if (hotItems.value.length > 0) {
+			hotItems.value.forEach(applyPrice);
 			hotItems.value = [...hotItems.value];
 			hotSearch.resetIndexes();
 			hotSearch.updateIndexes(hotItems.value, posProfile.value);
@@ -1763,14 +1772,7 @@ export const useItemsStore = defineStore("items", () => {
 		clearSearchCache();
 
 		if (searchTerm.value) {
-			setFilteredItems(
-				performLocalSearch(
-					searchTerm.value,
-					items.value,
-					itemGroup.value,
-				),
-				searchTerm.value,
-			);
+			refreshSearchResults(applyPrice);
 		} else {
 			setFilteredItems(filterItemsByGroup(items.value, itemGroup.value));
 		}
@@ -2042,6 +2044,22 @@ export const useItemsStore = defineStore("items", () => {
 			return;
 		}
 
+		const applyUpdate = (item: Item, update: Item) => {
+			Object.assign(item, update);
+			const syncedRate = update.price_list_rate ?? update.rate;
+			if (syncedRate !== undefined && syncedRate !== null) {
+				item.original_rate = syncedRate as any;
+			}
+			if (update.currency) {
+				item.original_currency = update.currency as any;
+			}
+		};
+
+		const updatesByCode = new Map(
+			updates
+				.filter((update) => update?.item_code)
+				.map((update) => [update.item_code, update] as const),
+		);
 		const additions: Item[] = [];
 		const touchedItems: Item[] = [];
 		const canonicalItemsByCode = new Map<string, Item>();
@@ -2058,14 +2076,7 @@ export const useItemsStore = defineStore("items", () => {
 
 			const existing = canonicalItemsByCode.get(update.item_code);
 			if (existing) {
-				Object.assign(existing, update);
-				const syncedRate = update.price_list_rate ?? update.rate;
-				if (syncedRate !== undefined && syncedRate !== null) {
-					existing.original_rate = syncedRate as any;
-				}
-				if (update.currency) {
-					existing.original_currency = update.currency as any;
-				}
+				applyUpdate(existing, update);
 				touchedItems.push(existing);
 			} else {
 				const syncedRate = update.price_list_rate ?? update.rate;
@@ -2097,11 +2108,6 @@ export const useItemsStore = defineStore("items", () => {
 		}
 
 		if (fastCounterEnabled.value && hotItems.value.length > 0) {
-			const updatesByCode = new Map(
-				updates
-					.filter((update) => update?.item_code)
-					.map((update) => [update.item_code, update]),
-			);
 			let touchedHotItems = false;
 			hotItems.value.forEach((item) => {
 				const update = updatesByCode.get(item.item_code);
@@ -2120,14 +2126,10 @@ export const useItemsStore = defineStore("items", () => {
 
 		clearSearchCache();
 		if (searchTerm.value) {
-			setFilteredItems(
-				performLocalSearch(
-					searchTerm.value,
-					items.value,
-					itemGroup.value,
-				),
-				searchTerm.value,
-			);
+			refreshSearchResults((item) => {
+				const update = updatesByCode.get(item.item_code);
+				if (update) applyUpdate(item, update);
+			});
 		} else {
 			setFilteredItems(filterItemsByGroup(items.value, itemGroup.value));
 		}

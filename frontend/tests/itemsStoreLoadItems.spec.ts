@@ -31,6 +31,11 @@ const itemsSearchMocks = vi.hoisted(() => ({
 const itemsSyncMocks = vi.hoisted(() => ({
 	primeItemDetailsCache: vi.fn(),
 	backgroundSyncItems: vi.fn(async () => []),
+	refreshModifiedItems: vi.fn(async (..._args: any[]): Promise<any> => ({
+		size: 0,
+		count: 0,
+		items: [],
+	})),
 }));
 
 vi.mock("../src/posapp/services/itemService", () => ({
@@ -162,11 +167,7 @@ vi.mock("../src/posapp/composables/pos/items/store/useItemsSync", () => ({
 		persistItemsToStorage: vi.fn(async () => {}),
 		primeItemDetailsCache: itemsSyncMocks.primeItemDetailsCache,
 		cancelBackgroundSync: vi.fn(),
-		refreshModifiedItems: vi.fn(async () => ({
-			size: 0,
-			count: 0,
-			items: [],
-		})),
+		refreshModifiedItems: itemsSyncMocks.refreshModifiedItems,
 		backgroundSyncItems: itemsSyncMocks.backgroundSyncItems,
 	}),
 }));
@@ -1185,6 +1186,37 @@ describe("itemsStore loadItems", () => {
 
 			expect(codes(store.filteredItems)).toEqual(["NAPA"]);
 			expect(itemServiceMocks.getItemsData).not.toHaveBeenCalled();
+		});
+
+		it("keeps the order and unloaded matches when loaded items are refreshed", async () => {
+			const store = useItemsStore();
+			const loaded = { item_code: "ITEM-1", item_name: "Bit Square" };
+			const key = { item_code: "KEY", item_name: "Square Key", rate: 1 };
+			await store.initialize(profile);
+			itemServiceMocks.getItemsData.mockResolvedValue([key, loaded]);
+			await store.searchItems("square", { serverFallbackDelayMs: 0 });
+			expect(codes(store.filteredItems)).toEqual(["KEY", "ITEM-1"]);
+
+			// The background refresh hands over the items changed on the server.
+			itemsSyncMocks.refreshModifiedItems.mockImplementationOnce(
+				async (...args: any[]) =>
+					args[4]([
+						{ item_code: "ITEM-1", actual_qty: 3 },
+						{ item_code: "KEY", actual_qty: 4 },
+					]),
+			);
+			await store.refreshModifiedItems();
+			expect(codes(store.filteredItems)).toEqual(["KEY", "ITEM-1"]);
+			expect(
+				store.filteredItems.map((item: any) => item.actual_qty),
+			).toEqual([4, 3]);
+
+			offlineMocks.getCachedPriceListItems.mockResolvedValueOnce([
+				{ item_code: "KEY", price_list_rate: 9 },
+			] as any);
+			await store.updatePriceList("Wholesale");
+			expect(codes(store.filteredItems)).toEqual(["KEY", "ITEM-1"]);
+			expect((store.filteredItems[0] as any).price_list_rate).toBe(9);
 		});
 
 		it("does not drop a catalog load that is still running", async () => {
