@@ -2,6 +2,7 @@ import _ from "lodash";
 import { withPerf } from "../../../utils/perf";
 import {
 	parseBooleanSetting,
+	capToRemainingStock,
 	shouldBlockSaleForStock,
 } from "../../../utils/stock";
 import { useToastStore } from "../../../stores/toastStore";
@@ -414,22 +415,43 @@ export function useItemAddition() {
 				? existingItem
 				: null;
 			const currentQty = Number(compatibleExistingItem?.qty || 0);
-			const requestedQty = Number(item.qty || 1);
+			let requestedQty = Number(item.qty || 1);
 			const conversionFactor = Number(item.conversion_factor || 1);
 			const baseAvailableQty = Number(item._base_actual_qty);
 			const availableQty = Number.isFinite(baseAvailableQty)
 				? baseAvailableQty /
 					(conversionFactor > 0 ? conversionFactor : 1)
 				: item.actual_qty;
-			const stockBlocked = shouldBlockSaleForStock({
+			const stockPolicy = {
 				item,
-				requestedQty: currentQty + requestedQty,
 				availableQty,
 				posProfile: context.pos_profile,
 				stockSettings: context.stock_settings,
 				blockSaleBeyondAvailableQty: blockSale,
 				isReturnInvoice: context.isReturnInvoice,
 				deferStockValidationToPayment,
+			};
+			const cappedQty = capToRemainingStock({
+				...stockPolicy,
+				requestedQty,
+				currentQty,
+			});
+			if (cappedQty !== requestedQty) {
+				requestedQty = cappedQty;
+				// Copy: the catalogue row must not keep the reduced quantity.
+				item = { ...item, qty: cappedQty };
+				toastStore.show({
+					title: __("Only {0} {1} left in stock", [
+						Number(availableQty),
+						item.uom || item.stock_uom || "",
+					]),
+					detail: __("Check the quantity in the cart."),
+					color: "warning",
+				});
+			}
+			const stockBlocked = shouldBlockSaleForStock({
+				...stockPolicy,
+				requestedQty: currentQty + requestedQty,
 			});
 
 			if (stockBlocked) {

@@ -217,6 +217,23 @@ describe("useScanProcessor serial scan handling", () => {
 		);
 	});
 
+	it("adds a scanned item with less than 1 in stock, but refuses a heavier weighed pack", async () => {
+		const plain = makeContext({ deferStockValidationToPayment: false, allowNegativeStock: false });
+		await useScanProcessor(plain as any).addScannedItemToInvoice(
+			createScannableItem({ available_qty: 0.5, actual_qty: 0.5 }),
+			"ITEM-SCAN",
+		);
+		expect(plain.itemAddition.addItem).toHaveBeenCalledTimes(1);
+
+		const weighed = makeContext({ deferStockValidationToPayment: false, allowNegativeStock: false });
+		await useScanProcessor(weighed as any).addScannedItemToInvoice(
+			createScannableItem({ available_qty: 0.5, actual_qty: 0.5 }),
+			"ITEM-SCAN",
+			1,
+		);
+		expect(weighed.itemAddition.addItem).not.toHaveBeenCalled();
+	});
+
 	it("allows scanned items with insufficient stock for order flow when stock validation is deferred", async () => {
 		const ctx = makeContext({ deferStockValidationToPayment: true });
 		const { addScannedItemToInvoice } = useScanProcessor(ctx as any);

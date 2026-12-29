@@ -147,7 +147,8 @@ def _collect_stock_errors(items, pos_profile=None, include_warnings=False):
 
         available = stock_map.get((item_code, warehouse, batch_no), 0.0)
         requested = flt(d.get("requested_qty"))
-        if requested > available:
+        # Compare without binary decimal noise: 0.1 + 0.2 is not more than 0.3.
+        if flt(requested, 6) > flt(available, 6):
             errors.append(
                 {
                     "item_code": item_code,

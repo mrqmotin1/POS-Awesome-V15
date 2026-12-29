@@ -1,4 +1,4 @@
-import { shouldBlockSaleForStock } from "./stock";
+import { capToRemainingStock, shouldBlockSaleForStock } from "./stock";
 
 type VariantCardItem = Record<string, any> | null | undefined;
 
@@ -69,11 +69,9 @@ export function isVariantCardUnavailable(
 	const availableQty = getVariantCardAvailableQty(item);
 	if (availableQty === null) return false;
 
+	const policy = { item, availableQty, posProfile, stockSettings };
 	return shouldBlockSaleForStock({
-		item,
-		requestedQty: 1,
-		availableQty,
-		posProfile,
-		stockSettings,
+		...policy,
+		requestedQty: capToRemainingStock({ ...policy, requestedQty: 1 }),
 	});
 }

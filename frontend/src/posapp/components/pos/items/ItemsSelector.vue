@@ -345,7 +345,7 @@ import { useUIStore } from "../../../stores/uiStore";
 import { useInvoiceStore } from "../../../stores/invoiceStore";
 import { useEmployeeStore } from "../../../stores/employeeStore";
 
-import { parseBooleanSetting, shouldBlockSaleForStock } from "../../../utils/stock";
+import { capToRemainingStock, parseBooleanSetting, shouldBlockSaleForStock } from "../../../utils/stock";
 import { shouldFocusCartQtyAfterItemAdd } from "../../../utils/cartFocusSettings";
 import { resolveCounterGridDirectEntry } from "../../../utils/counterGridDirectEntry";
 import { createItemSearchFocusClearGuard } from "../../../utils/itemSearchFocusClearGuard";
@@ -1006,9 +1006,19 @@ const add_item = async (item, optionsOrQty: any = {}) => {
 				batchSerial.setBatchQty(line, value, update, context),
 		};
 
-		const isValid = await cartValidation.validateCartItem(
+		// Only for this check: addItem caps the quantity itself, as it knows the cart.
+		const qtyToValidate = capToRemainingStock({
 			item,
 			requestedQty,
+			posProfile: pos_profile.value,
+			stockSettings: stock_settings.value,
+			blockSaleBeyondAvailableQty: blockSaleBeyondAvailableQty.value,
+			isReturnInvoice: isReturnInvoice.value,
+			deferStockValidationToPayment: deferStockValidationToPayment.value,
+		});
+		const isValid = await cartValidation.validateCartItem(
+			item,
+			qtyToValidate,
 			pos_profile.value,
 			stock_settings.value,
 			null,
@@ -1067,15 +1077,21 @@ const getHighlightedResultItem = () => {
 };
 
 const isUnavailableForSale = (item: any, requestedQty: unknown = 1) => {
-	return shouldBlockSaleForStock({
+	const policy = {
 		item,
-		requestedQty: normalizeRequestedQty(requestedQty),
 		availableQty: projectPackLooseStock(item).availableQty,
 		posProfile: pos_profile.value,
 		stockSettings: stock_settings.value,
 		blockSaleBeyondAvailableQty: blockSaleBeyondAvailableQty.value,
 		isReturnInvoice: isReturnInvoice.value,
 		deferStockValidationToPayment: deferStockValidationToPayment.value,
+	};
+	return shouldBlockSaleForStock({
+		...policy,
+		requestedQty: capToRemainingStock({
+			...policy,
+			requestedQty: normalizeRequestedQty(requestedQty),
+		}),
 	});
 };
 

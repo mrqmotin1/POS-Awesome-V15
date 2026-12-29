@@ -341,6 +341,7 @@ vi.mock("../src/posapp/composables/pos/items/useItemCurrency", () => ({
 }));
 
 vi.mock("../src/posapp/utils/stock", () => ({
+	capToRemainingStock: ({ requestedQty }: any) => requestedQty,
 	parseBooleanSetting: (value: any) => {
 		if (value === undefined || value === null) {
 			return false;

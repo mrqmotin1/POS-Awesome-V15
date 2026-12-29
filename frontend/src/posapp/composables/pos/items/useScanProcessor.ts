@@ -4,6 +4,7 @@ import { perfMarkStart, perfMarkEnd } from "../../../utils/perf";
 import {
 	formatStockShortageError,
 	parseBooleanSetting,
+	capToRemainingStock,
 	shouldBlockSaleForStock,
 } from "../../../utils/stock";
 import { saveItems, savePriceListItems } from "../../../../offline/index";
@@ -346,7 +347,7 @@ export function useScanProcessor(context: ScanProcessorContext) {
 			qtyFromBarcode !== null && !isNaN(qtyFromBarcode)
 				? qtyFromBarcode
 				: (newItem.qty ?? 1);
-		const requestedQty = Math.abs(requestedQtyRaw || 1);
+		let requestedQty = Math.abs(requestedQtyRaw || 1);
 		const availableQty =
 			typeof newItem.available_qty === "number"
 				? newItem.available_qty
@@ -355,15 +356,19 @@ export function useScanProcessor(context: ScanProcessorContext) {
 					: null;
 
 		if (availableQty !== null) {
-			const shouldBlock = shouldBlockSaleForStock({
+			const stockPolicy = {
 				item: newItem,
-				requestedQty,
 				availableQty,
 				posProfile: pos_profile.value,
 				stockSettings: context.stock_settings.value,
 				blockSaleBeyondAvailableQty: blockSaleBeyondAvailableQty.value,
 				isReturnInvoice: isReturnMode(),
 				deferStockValidationToPayment: shouldDeferStockValidation(),
+			};
+			requestedQty = capToRemainingStock({ ...stockPolicy, requestedQty });
+			const shouldBlock = shouldBlockSaleForStock({
+				...stockPolicy,
+				requestedQty,
 			});
 
 			if (shouldBlock) {

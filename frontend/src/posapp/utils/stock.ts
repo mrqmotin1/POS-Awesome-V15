@@ -88,8 +88,51 @@ export function shouldBlockSaleForStock({
 			parseBooleanSetting(item.allow_negative_stock));
 
 	return (
-		!negativeStockAllowed && normalizedRequestedQty > resolvedAvailableQty
+		!negativeStockAllowed &&
+		roundStockQty(normalizedRequestedQty) >
+			roundStockQty(resolvedAvailableQty)
 	);
+}
+
+/** Drops binary decimal noise, so 0.1 + 0.2 is not more than 0.3. */
+export function roundStockQty(value: number): number {
+	return Number(value.toFixed(6));
+}
+
+/**
+ * Tapping or scanning an item asks for 1. When a part of 1 stock unit is all
+ * that is left (0.5 Kg), returns that part, so it can still be sold and the
+ * cashier can type a smaller weight. Every other request is returned as it is:
+ * a typed or weighed quantity, another UOM (no half boxes), or a sale that the
+ * stock policy allows anyway.
+ */
+export function capToRemainingStock(
+	options: StockSalePolicyOptions & { currentQty?: unknown },
+): number {
+	const { item, availableQty } = options;
+	const requested = Number(options.requestedQty ?? 1);
+	if (
+		requested !== 1 ||
+		!item ||
+		item._barcode_qty ||
+		Number(item.conversion_factor || 1) !== 1
+	) {
+		return requested;
+	}
+
+	const currentQty = Number(options.currentQty || 0);
+	const available = Number(
+		availableQty ?? item.actual_qty ?? item.available_qty ?? item.stock_qty,
+	);
+	const remaining = roundStockQty(available - currentQty);
+	if (
+		remaining > 0 &&
+		remaining < 1 &&
+		shouldBlockSaleForStock({ ...options, requestedQty: currentQty + 1 })
+	) {
+		return remaining;
+	}
+	return requested;
 }
 
 /**
