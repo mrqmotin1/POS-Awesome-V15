@@ -83,6 +83,8 @@ after_uninstall = "posawesome.uninstall.after_uninstall"
 # into patches.txt. install.after_migrate only creates what is missing and never
 # updates or re-orders existing fields, so it is safe here.
 after_migrate = ["posawesome.install.after_migrate"]
+# after an install, once custom/*.json is synced
+after_sync = "posawesome.install.after_sync"
 
 # Desk Notifications
 # ------------------

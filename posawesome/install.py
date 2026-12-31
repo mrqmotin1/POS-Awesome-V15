@@ -235,6 +235,21 @@ def after_install():
 
 def after_migrate():
     ensure_schema()
+    drop_v15_field_order()
+
+
+def after_sync():
+    drop_v15_field_order()
+
+
+def drop_v15_field_order():
+    """custom/pos_profile.json fixes the POS Profile field order of ERPNext v15. On v16 it names fields that no
+    longer exist and leaves out new ones, so it is removed after every sync."""
+    if int(frappe.__version__.split(".")[0]) < 16:
+        return
+    if frappe.db.exists("Property Setter", "POS Profile-main-field_order"):
+        frappe.delete_doc("Property Setter", "POS Profile-main-field_order", ignore_permissions=True, force=True)
+        frappe.clear_cache(doctype="POS Profile")
 
 
 def ensure_schema():
